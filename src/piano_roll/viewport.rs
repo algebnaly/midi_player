@@ -72,6 +72,7 @@ impl Viewport {
         (pitch_f.floor() as i32).clamp(0, 127) as u8
     }
 
+
     // ── Note geometry ──────────────────────────────────────────────
 
     /// Screen rectangle `(x, y, width, height)` for a note.

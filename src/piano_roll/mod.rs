@@ -99,9 +99,9 @@ mod imp {
         #[allow(clippy::type_complexity)]
         pub data_changed_callback: RefCell<Option<Box<dyn Fn()>>>,
         #[allow(clippy::type_complexity)]
-        pub preview_note_on_callback: RefCell<Option<Box<dyn Fn(usize, u8, u8)>>>,
+        pub preview_note_on_callback: RefCell<Option<Box<dyn Fn(usize, u8, u8, u8)>>>,
         #[allow(clippy::type_complexity)]
-        pub preview_note_off_callback: RefCell<Option<Box<dyn Fn(usize, u8)>>>,
+        pub preview_note_off_callback: RefCell<Option<Box<dyn Fn(usize, u8, u8)>>>,
         #[allow(clippy::type_complexity)]
         pub status_callback: RefCell<Option<Box<dyn Fn(&str)>>>,
     }
@@ -123,10 +123,10 @@ mod imp {
             obj.set_focusable(true);
 
             *self.zoom_x.borrow_mut() = 150.0;
-            *self.zoom_y.borrow_mut() = 20.0;
+            *self.zoom_y.borrow_mut() = 24.0;
             *self.default_note_beats.borrow_mut() = 1.0;
             // Default scroll to middle C area (pitch ~60)
-            *self.scroll_y.borrow_mut() = 60.0 * 20.0 - 300.0;
+            *self.scroll_y.borrow_mut() = 60.0 * 32.0 - 300.0;
 
             input::setup_controllers(&obj);
         }
@@ -141,24 +141,27 @@ mod imp {
             let vp = obj.build_viewport();
             let theme = types::default_theme();
 
+            // Determine if active track is a drum track
+            let active_track_idx = *self.active_track.borrow();
+
             // Background
             snapshot.append_color(
                 &theme.background,
-                &graphene::Rect::new(kw, 0.0, width - kw, height),
+                &graphene::Rect::new(0.0, 0.0, width, height),
             );
 
             // Clip to the grid area (right of keyboard)
             snapshot.push_clip(&graphene::Rect::new(kw, 0.0, width - kw, height));
 
+            // ── Melodic mode rendering (original) ──
             renderer::render_pitch_lines(snapshot, &vp, &theme);
-
             if let Some(midi) = &*self.data.borrow() {
                 renderer::render_beat_grid(snapshot, &vp, midi, &theme);
                 renderer::render_notes(
                     snapshot,
                     &vp,
                     midi,
-                    *self.active_track.borrow(),
+                    active_track_idx,
                     &*self.selected_notes.borrow(),
                     &theme,
                 );
@@ -173,7 +176,7 @@ mod imp {
 
             snapshot.pop(); // end clip
 
-            // Piano keyboard (left side, on top of everything)
+            // Sidebar (left side, on top of everything)
             let pango_ctx = obj.pango_context();
             let active_pitches = keyboard::keyboard_active_pitches(
                 *self.preview_active_pitch.borrow(),
@@ -189,6 +192,7 @@ mod imp {
                     )
                     .chain(self.playback_active_pitches.borrow().iter().copied()),
             );
+
             keyboard::render_keyboard(snapshot, &vp, &pango_ctx, &active_pitches, &theme);
         }
     }
@@ -223,11 +227,11 @@ impl PianoRollWidget {
         *self.imp().data_changed_callback.borrow_mut() = Some(Box::new(f));
     }
 
-    pub fn connect_preview_note_on<F: Fn(usize, u8, u8) + 'static>(&self, f: F) {
+    pub fn connect_preview_note_on<F: Fn(usize, u8, u8, u8) + 'static>(&self, f: F) {
         *self.imp().preview_note_on_callback.borrow_mut() = Some(Box::new(f));
     }
 
-    pub fn connect_preview_note_off<F: Fn(usize, u8) + 'static>(&self, f: F) {
+    pub fn connect_preview_note_off<F: Fn(usize, u8, u8) + 'static>(&self, f: F) {
         *self.imp().preview_note_off_callback.borrow_mut() = Some(Box::new(f));
     }
 
@@ -331,6 +335,9 @@ impl PianoRollWidget {
         *self.imp().active_track.borrow_mut() = track_idx;
         self.imp().selected_notes.borrow_mut().clear();
         self.imp().playback_active_pitches.borrow_mut().clear();
+
+
+
         self.queue_draw();
     }
 
@@ -415,11 +422,7 @@ impl PianoRollWidget {
         let active_track = *imp.active_track.borrow();
         let length_quantization_enabled = *imp.put_length_quantization_enabled.borrow();
         let pending = if let Some(midi) = &mut *imp.data.borrow_mut() {
-            let target_track = midi
-                .tracks
-                .iter()
-                .position(|track| track.input.armed)
-                .unwrap_or(active_track);
+            let target_track = active_track;
             let start_tick = snap_tick_to_beat(playhead_tick, midi.ticks_per_beat);
             let duration = u64::from(midi.ticks_per_beat).max(1);
             let Some(track) = midi.tracks.get_mut(target_track) else {
@@ -676,7 +679,7 @@ impl PianoRollWidget {
         let synth_index = self.active_synth_index();
         for pitch in pitches {
             if let Some(cb) = &*imp.preview_note_off_callback.borrow() {
-                cb(synth_index, pitch);
+                cb(synth_index, pitch, 0);
             }
         }
         imp.typing_pressed_keys.borrow_mut().clear();

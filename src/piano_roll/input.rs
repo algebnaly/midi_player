@@ -299,6 +299,14 @@ mod tests {
 // Unified hit-test
 // ────────────────────────────────────────────────────────────────────────
 
+/// Helper to get the correct pitch for a Y coordinate, handling drum maps.
+pub fn get_target_pitch(widget: &super::PianoRollWidget, y: f64, _track_idx: usize) -> Option<u8> {
+    let vp = widget.build_viewport();
+    Some(vp.y_to_pitch(y))
+}
+
+// ────────────────────────────────────────────────────────────────────────
+
 /// Test whether `(abs_x, target_pitch)` hits a note in the given track.
 ///
 /// `abs_x` is in *absolute* pixel coordinates (time=0 is 0px, no KEY_WIDTH,
@@ -309,6 +317,7 @@ pub fn hit_test_note(
     midi: &crate::midi::MidiData,
     track: usize,
     zoom_x: f64,
+    _zoom_y: f64,
     abs_x: f64,
     target_pitch: u8,
 ) -> Option<HitTestResult> {
@@ -321,9 +330,10 @@ pub fn hit_test_note(
     for (i, note) in midi.tracks[track].notes.iter().enumerate() {
         let nx = (note.start_tick as f64 / tps) * zoom_x;
         let nw = ((note.end_tick - note.start_tick) as f64 / tps) * zoom_x;
+
         if abs_x >= nx && abs_x <= nx + nw && target_pitch == note.pitch {
             let mut edge_threshold = NOTE_EDGE_THRESHOLD;
-            if nw < 16.0 {
+            if nw < edge_threshold * 2.0 {
                 edge_threshold = nw / 2.0;
             }
             let drag_mode = if abs_x >= nx + nw - edge_threshold {
@@ -419,28 +429,30 @@ fn handle_right_click(widget: &super::PianoRollWidget, x: f64, y: f64) {
     let scroll_x = *imp.scroll_x.borrow();
     let act_track = *imp.active_track.borrow();
     let abs_x = x - KEY_WIDTH + scroll_x;
-    let vp = widget.build_viewport();
-    let target_pitch = vp.y_to_pitch(y);
+    let target_pitch = get_target_pitch(widget, y, act_track);
 
     let mut changed = false;
     let mut deleted_note_index = None;
-    if let Some(midi) = &mut *imp.data.borrow_mut() {
-        if let Some(hit) = hit_test_note(midi, act_track, zx, abs_x, target_pitch) {
-            midi.tracks[act_track].notes.remove(hit.note_index);
-            deleted_note_index = Some(hit.note_index);
-            let mut new_sel = std::collections::HashSet::new();
-            for &idx in imp.selected_notes.borrow().iter() {
-                if idx == hit.note_index {
-                    continue;
-                } else if idx > hit.note_index {
-                    new_sel.insert(idx - 1);
-                } else {
-                    new_sel.insert(idx);
+    if let Some(target_pitch) = target_pitch {
+        let zy = *imp.zoom_y.borrow();
+        if let Some(midi) = &mut *imp.data.borrow_mut() {
+            if let Some(hit) = hit_test_note(midi, act_track, zx, zy, abs_x, target_pitch) {
+                midi.tracks[act_track].notes.remove(hit.note_index);
+                deleted_note_index = Some(hit.note_index);
+                let mut new_sel = std::collections::HashSet::new();
+                for &idx in imp.selected_notes.borrow().iter() {
+                    if idx == hit.note_index {
+                        continue;
+                    } else if idx > hit.note_index {
+                        new_sel.insert(idx - 1);
+                    } else {
+                        new_sel.insert(idx);
+                    }
                 }
+                *imp.selected_notes.borrow_mut() = new_sel;
+                widget.queue_draw();
+                changed = true;
             }
-            *imp.selected_notes.borrow_mut() = new_sel;
-            widget.queue_draw();
-            changed = true;
         }
     }
     if changed {
@@ -510,8 +522,12 @@ fn handle_drag_begin(
     }
 
     let act_track = *imp.active_track.borrow();
-    let vp = widget.build_viewport();
-    let target_pitch = vp.y_to_pitch(start_y);
+    
+    let target_pitch = match get_target_pitch(widget, start_y, act_track) {
+        Some(p) => p,
+        None => return, // clicked out of bounds in drum map
+    };
+    
     imp.drag_state.borrow_mut().start_pitch = target_pitch;
 
     match edit_mode {
@@ -547,7 +563,8 @@ fn handle_drag_begin_select(
     imp.drag_state.borrow_mut().start_cursor_tick = (abs_x / zx) * tps;
 
     if let Some(midi) = &*imp.data.borrow() {
-        if let Some(hit) = hit_test_note(midi, act_track, zx, abs_x, target_pitch) {
+        let zy = *imp.zoom_y.borrow();
+        if let Some(hit) = hit_test_note(midi, act_track, zx, zy, abs_x, target_pitch) {
             if imp.selected_notes.borrow().contains(&hit.note_index) {
                 let mut orig_notes = HashMap::new();
                 for &idx in imp.selected_notes.borrow().iter() {
@@ -591,13 +608,15 @@ fn handle_drag_begin_draw(
     act_track: usize,
 ) {
     let imp = widget.imp();
+
     let zx = *imp.zoom_x.borrow();
+    let zy = *imp.zoom_y.borrow();
 
     let mut found: Option<(HitTestResult, Note)> = None;
     let mut tps = 1.0;
     if let Some(midi) = &*imp.data.borrow() {
         tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
-        if let Some(hit) = hit_test_note(midi, act_track, zx, abs_x, target_pitch) {
+        if let Some(hit) = hit_test_note(midi, act_track, zx, zy, abs_x, target_pitch) {
             let note = midi.tracks[act_track].notes[hit.note_index].clone();
             found = Some((hit, note));
         }
@@ -616,7 +635,7 @@ fn handle_drag_begin_draw(
             ds.start_cursor_tick = (abs_x / zx) * tps;
         }
         if let Some(cb) = &*imp.preview_note_on_callback.borrow() {
-            cb(hit.synth_index, note.pitch, note.velocity);
+            cb(hit.synth_index, note.pitch, note.velocity, 0);
         }
         *imp.preview_active_pitch.borrow_mut() = Some(note.pitch);
         widget.set_cursor_from_name(if hit.drag_mode == DragMode::ResizeDuration {
@@ -663,11 +682,13 @@ fn handle_drag_begin_draw(
             cb();
         }
         if let Some(cb) = &*imp.preview_note_on_callback.borrow() {
-            cb(synth_index, target_pitch, 100);
+            cb(synth_index, target_pitch, 100, 0);
         }
     }
     widget.update_status();
 }
+
+
 
 /// Shared drag-position update logic, called from both `drag_update` and
 /// the scroll handler so dragged items track the cursor even when the
@@ -728,16 +749,16 @@ pub fn update_drag_position(widget: &super::PianoRollWidget, dx: f64, _dy: f64) 
             if act < midi.tracks.len() {
                 let x_lo = abs_x0.min(abs_x1);
                 let x_hi = abs_x0.max(abs_x1);
-                for (i, note) in midi.tracks[act].notes.iter().enumerate() {
+                let track = &midi.tracks[act];
+                
+                for (i, note) in track.notes.iter().enumerate() {
                     let nx = (note.start_tick as f64 / tps) * zx;
                     let nw = ((note.end_tick - note.start_tick) as f64 / tps) * zx;
-                    // Note intersects rect if ranges overlap
-                    if nx + nw >= x_lo
-                        && nx <= x_hi
-                        && note.pitch >= pitch_lo
-                        && note.pitch <= pitch_hi
-                    {
-                        new_sel.insert(i);
+                    
+                    if nx + nw >= x_lo && nx <= x_hi {
+                        if note.pitch >= pitch_lo && note.pitch <= pitch_hi {
+                            new_sel.insert(i);
+                        }
                     }
                 }
             }
@@ -857,10 +878,10 @@ pub fn update_drag_position(widget: &super::PianoRollWidget, dx: f64, _dy: f64) 
             if let Some(active) = active_opt {
                 if active != np {
                     if let Some(cb) = &*imp.preview_note_off_callback.borrow() {
-                        cb(synth_index, active);
+                        cb(synth_index, active, 0);
                     }
                     if let Some(cb) = &*imp.preview_note_on_callback.borrow() {
-                        cb(synth_index, np, orig.velocity);
+                        cb(synth_index, np, orig.velocity, 0);
                     }
                     *imp.preview_active_pitch.borrow_mut() = Some(np);
                 }
@@ -924,7 +945,7 @@ fn handle_drag_end(widget: &super::PianoRollWidget, dx: f64, _dy: f64) {
         let active_opt = *imp.preview_active_pitch.borrow();
         if let Some(active) = active_opt {
             if let Some(cb) = &*imp.preview_note_off_callback.borrow() {
-                cb(widget.active_synth_index(), active);
+                cb(widget.active_synth_index(), active, 0);
             }
             *imp.preview_active_pitch.borrow_mut() = None;
         }
@@ -982,7 +1003,15 @@ fn handle_scroll(
     // ── Normal scroll: pan ─────────────────────────────────────────
 
     let zy = *imp.zoom_y.borrow();
-    let max_scroll_y = 128.0 * zy - widget.height() as f64;
+    let mut total_rows = 128.0;
+    if let Some(midi) = &*imp.data.borrow() {
+        if let Some(track) = midi.tracks.get(*imp.active_track.borrow()) {
+            if let crate::midi::TrackMode::Drum(dm) = &track.mode {
+                total_rows = dm.row_count() as f64;
+            }
+        }
+    }
+    let max_scroll_y = total_rows * zy - widget.height() as f64;
 
     let mut sy = *imp.scroll_y.borrow();
     let mut sx = *imp.scroll_x.borrow();
@@ -1082,7 +1111,7 @@ fn handle_key_press(widget: &super::PianoRollWidget, keyval: gdk::Key) -> glib::
             // Visual highlight on the keyboard strip
             *imp.preview_active_pitch.borrow_mut() = Some(pitch);
             if let Some(cb) = &*imp.preview_note_on_callback.borrow() {
-                cb(synth_index, pitch, 100);
+                cb(synth_index, pitch, 100, 0);
             }
             widget.queue_draw();
             return glib::Propagation::Stop;
@@ -1137,7 +1166,7 @@ fn handle_key_released(widget: &super::PianoRollWidget, keyval: gdk::Key) {
     if let Some((pitch, remaining)) = released {
         let synth_index = widget.active_synth_index();
         if let Some(cb) = &*imp.preview_note_off_callback.borrow() {
-            cb(synth_index, pitch);
+            cb(synth_index, pitch, 0);
         }
         *imp.preview_active_pitch.borrow_mut() = remaining;
         widget.queue_draw();
@@ -1182,20 +1211,22 @@ fn handle_motion(widget: &super::PianoRollWidget, x: f64, y: f64) {
         return;
     }
 
-    let vp = widget.build_viewport();
-    let target_pitch = vp.y_to_pitch(y);
+    let target_pitch = get_target_pitch(widget, y, act_track);
+    let zy = *imp.zoom_y.borrow();
     let mut cursor_name = if is_select_mode {
         Some("crosshair")
     } else {
         None
     };
 
-    if let Some(midi) = &*imp.data.borrow() {
-        if let Some(hit) = hit_test_note(midi, act_track, zx, abs_x, target_pitch) {
-            if is_select_mode && imp.selected_notes.borrow().contains(&hit.note_index) {
-                cursor_name = Some("grab");
-            } else if hit.drag_mode == DragMode::ResizeDuration {
-                cursor_name = Some("col-resize");
+    if let Some(target_pitch) = target_pitch {
+        if let Some(midi) = &*imp.data.borrow() {
+            if let Some(hit) = hit_test_note(midi, act_track, zx, zy, abs_x, target_pitch) {
+                if is_select_mode && imp.selected_notes.borrow().contains(&hit.note_index) {
+                    cursor_name = Some("grab");
+                } else if hit.drag_mode == DragMode::ResizeDuration {
+                    cursor_name = Some("col-resize");
+                }
             }
         }
     }
