@@ -4,6 +4,7 @@ use super::types::{KEY_WIDTH, Theme};
 use super::viewport::Viewport;
 use crate::drum_map::DrumMap;
 use crate::midi::MidiData;
+use crate::roll::cache::RollRenderCache;
 use gtk::gdk;
 use gtk::graphene;
 use gtk::prelude::*;
@@ -37,6 +38,7 @@ pub fn render_drum_notes(
     snapshot: &gtk::Snapshot,
     vp: &Viewport,
     midi: &MidiData,
+    cache: &mut RollRenderCache,
     drum_map: &DrumMap,
     active_track: usize,
     selected_notes: &HashSet<usize>,
@@ -49,12 +51,17 @@ pub fn render_drum_notes(
     let tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
     let total_rows = drum_map.row_count();
     let hit_size = (zy * 0.7).max(4.0).min(20.0);
+    let (tick_start, tick_end) = vp.visible_tick_range(tps);
+    let pad_ticks = ((f64::from(hit_size) + 4.0) / vp.zoom_x.max(1.0) * tps).ceil() as u64 + 1;
+    let vis_start = tick_start.saturating_sub(pad_ticks);
+    let vis_end = tick_end.saturating_add(pad_ticks);
 
     if let Some(track) = midi.tracks.get(active_track) {
-        for (n_idx, note) in track.notes.iter().enumerate() {
+        cache.for_each_visible_note(midi, active_track, vis_start, vis_end, |n_idx| {
+            let note = &track.notes[n_idx];
             let row = match drum_map.pitch_to_row(note.pitch) {
                 Some(r) => r,
-                None => continue,
+                None => return,
             };
 
             let x = vp.tick_to_x(note.start_tick, tps) as f32;
@@ -66,7 +73,7 @@ pub fn render_drum_notes(
                 || center_y + hit_size < 0.0
                 || center_y - hit_size > height
             {
-                continue;
+                return;
             }
 
             let (cr, cg, cb) = drum_map
@@ -104,7 +111,7 @@ pub fn render_drum_notes(
                 &bc,
                 &graphene::Rect::new(x + final_w - 1.0, center_y - half_y, 1.0, size_y),
             );
-        }
+        });
     }
 }
 

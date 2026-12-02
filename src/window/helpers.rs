@@ -131,9 +131,15 @@ pub fn rebuild_track_widgets(
             let range_range = pitch_range + 2.0 * pitch_padding;
 
             cr.set_source_rgba(0.2, 0.6, 1.0, 0.8);
+            // For multi-thousand-note sessions (e.g. 30-min practice), deduplicate
+            // thin overlapping cells per `(pixel_x, pitch)` regardless of note order.
+            let mut seen_thin = std::collections::HashSet::new();
             for note in &notes {
                 let x = (note.start_tick as f64 / max_tick) * w;
                 let note_w = (((note.end_tick - note.start_tick) as f64 / max_tick) * w).max(1.0);
+                if note_w <= 2.0 && !seen_thin.insert((x as i32, note.pitch)) {
+                    continue;
+                }
 
                 let mut y = h - ((note.pitch as f64 - range_min) / range_range) * h;
                 let note_h = (1.0 / range_range) * h;

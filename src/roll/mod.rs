@@ -3,6 +3,7 @@
 //! This module is not a widget. Each View (`piano_roll`, `drum_roll`) owns
 //! drawing and the left-hand keyboard; editing state and input live here.
 
+pub mod cache;
 pub mod input;
 pub mod keys;
 pub mod layout;

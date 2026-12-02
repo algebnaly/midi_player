@@ -81,13 +81,12 @@ pub trait RollView: Clone + 'static {
         self.state().connect_status(f);
     }
 
-    fn set_midi(&self, midi: MidiData) {
-        self.state().set_data(midi);
-        self.redraw();
+    fn bind_shared_data(&self, shared: std::rc::Rc<std::cell::RefCell<Option<MidiData>>>) {
+        self.state().bind_shared_data(shared);
     }
 
-    fn update_data(&self, midi: MidiData) {
-        self.state().update_data(midi);
+    fn reset_selection_and_redraw(&self) {
+        self.state().reset_selection();
         self.redraw();
     }
 
@@ -109,11 +108,14 @@ pub trait RollView: Clone + 'static {
     }
 
     fn set_playhead_tick(&self, tick: f64) {
-        if let Some(midi) = &*self.state().data.borrow() {
-            let tps = midi.ticks_per_beat as f64 * (midi.get_bpm() / 60.0);
-            if tps > 0.0 {
-                self.set_playhead(tick / tps);
-            }
+        if let Some((tps, true)) = self
+            .state()
+            .with_data(|midi| {
+                let tps = midi.ticks_per_beat as f64 * (midi.get_bpm() / 60.0);
+                (tps, tps > 0.0)
+            })
+        {
+            self.set_playhead(tick / tps);
         }
     }
 

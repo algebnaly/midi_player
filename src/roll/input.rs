@@ -18,7 +18,8 @@ use std::collections::HashMap;
 
 pub fn get_target_pitch<W: RollView>(widget: &W, y: f64, track_idx: usize) -> Option<u8> {
     let vp = widget.build_viewport();
-    let midi = widget.state().data.borrow();
+    let data_cell = widget.state().data_rc();
+    let midi = data_cell.borrow();
     W::Layout::y_to_pitch(&vp, y, midi.as_ref(), track_idx)
 }
 
@@ -178,11 +179,13 @@ fn handle_right_click<W: RollView>(widget: &W, x: f64, y: f64) {
     let mut deleted_note_index = None;
     if let Some(target_pitch) = target_pitch {
         let zy = *s.zoom_y.borrow();
-        if let Some(midi) = &mut *s.data.borrow_mut() {
+        let data_cell = s.data_rc();
+        if let Some(midi) = &mut *data_cell.borrow_mut() {
             if let Some(hit) =
                 hit_test_note::<W::Layout>(midi, act_track, zx, zy, abs_x, target_pitch)
             {
                 midi.tracks[act_track].notes.remove(hit.note_index);
+                midi.tracks[act_track].touch();
                 deleted_note_index = Some(hit.note_index);
                 let mut new_sel = std::collections::HashSet::new();
                 for &idx in s.selected_notes.borrow().iter() {
@@ -212,8 +215,9 @@ fn handle_right_click<W: RollView>(widget: &W, x: f64, y: f64) {
 fn handle_right_click_pedal<W: RollView>(widget: &W, abs_x: f64, act_track: usize) {
     let s = widget.state();
     let zx = *s.zoom_x.borrow();
+    let data_cell = s.data_rc();
     let mut changed = false;
-    if let Some(midi) = &mut *s.data.borrow_mut() {
+    if let Some(midi) = &mut *data_cell.borrow_mut() {
         let tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
         let tick = ((abs_x / zx) * tps) as u64;
         if act_track < midi.tracks.len() {
@@ -232,7 +236,8 @@ fn handle_drag_begin_pedal<W: RollView>(widget: &W, abs_x: f64, act_track: usize
     let zx = *s.zoom_x.borrow();
     let mut ds = s.drag_state.borrow_mut();
 
-    if let Some(midi) = &*s.data.borrow() {
+    let data_cell = s.data_rc();
+    if let Some(midi) = &*data_cell.borrow() {
         let tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
         ds.start_cursor_tick = (abs_x / zx) * tps;
 
@@ -274,8 +279,9 @@ fn handle_drag_begin<W: RollView>(
     if let Some(ghost) = s.ghost_notes.borrow_mut().take() {
         let act_track = *s.active_track.borrow();
         if let Some(target_pitch) = get_target_pitch(widget, start_y, act_track) {
+            let data_cell = s.data_rc();
             let placed = {
-                if let Some(midi) = &mut *s.data.borrow_mut() {
+                if let Some(midi) = &mut *data_cell.borrow_mut() {
                     if act_track < midi.tracks.len() {
                         let vp = widget.build_viewport();
                         let tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
@@ -296,6 +302,7 @@ fn handle_drag_begin<W: RollView>(
                                 channel: note.channel,
                             });
                         }
+                        midi.tracks[act_track].touch();
                         let after_len = midi.tracks[act_track].notes.len();
                         Some((before_len..after_len).collect::<std::collections::HashSet<_>>())
                     } else {
@@ -376,7 +383,8 @@ fn handle_drag_begin<W: RollView>(
     };
 
     let start_lane = {
-        let midi = s.data.borrow();
+        let data_cell = s.data_rc();
+        let midi = data_cell.borrow();
         W::Layout::y_to_lane(&vp, start_y, midi.as_ref(), act_track)
     };
     s.drag_state.borrow_mut().start_lane = start_lane;
@@ -400,13 +408,17 @@ fn handle_drag_begin_select<W: RollView>(
 ) {
     let s = widget.state();
     let zx = *s.zoom_x.borrow();
-    let tps = Viewport::ticks_per_sec(
-        s.data.borrow().as_ref().map_or(480, |m| m.ticks_per_beat),
-        s.data.borrow().as_ref().map_or(120.0, |m| m.get_bpm()),
-    );
+    let data_cell = s.data_rc();
+    let tps = {
+        let guard = data_cell.borrow();
+        Viewport::ticks_per_sec(
+            guard.as_ref().map_or(480, |m| m.ticks_per_beat),
+            guard.as_ref().map_or(120.0, |m| m.get_bpm()),
+        )
+    };
     s.drag_state.borrow_mut().start_cursor_tick = (abs_x / zx) * tps;
 
-    if let Some(midi) = &*s.data.borrow() {
+    if let Some(midi) = &*data_cell.borrow() {
         let zy = *s.zoom_y.borrow();
         if let Some(hit) = hit_test_note::<W::Layout>(midi, act_track, zx, zy, abs_x, target_pitch)
         {
@@ -454,7 +466,8 @@ fn handle_drag_begin_draw<W: RollView>(widget: &W, abs_x: f64, target_pitch: u8,
 
     let mut found: Option<(HitTestResult, Note)> = None;
     let mut tps = 1.0;
-    if let Some(midi) = &*s.data.borrow() {
+    let data_cell = s.data_rc();
+    if let Some(midi) = &*data_cell.borrow() {
         tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
         if let Some(hit) = hit_test_note::<W::Layout>(midi, act_track, zx, zy, abs_x, target_pitch)
         {
@@ -487,7 +500,7 @@ fn handle_drag_begin_draw<W: RollView>(widget: &W, abs_x: f64, target_pitch: u8,
         widget.redraw();
     } else {
         let mut synth_index = act_track;
-        if let Some(midi) = &mut *s.data.borrow_mut() {
+        if let Some(midi) = &mut *data_cell.borrow_mut() {
             if act_track < midi.tracks.len() {
                 synth_index = midi.tracks[act_track].synth_index;
                 let raw_tick = ((abs_x / zx) * tps) as u64;
@@ -504,6 +517,7 @@ fn handle_drag_begin_draw<W: RollView>(widget: &W, abs_x: f64, target_pitch: u8,
                     channel,
                 };
                 midi.tracks[act_track].notes.push(new_note.clone());
+                midi.tracks[act_track].touch();
                 let new_idx = midi.tracks[act_track].notes.len() - 1;
                 {
                     let mut sel = s.selected_notes.borrow_mut();
@@ -558,8 +572,9 @@ pub fn update_drag_position<W: RollView>(widget: &W, dx: f64, _dy: f64) {
         let abs_x0 = sx + ox;
         let abs_x1 = cursor_x - KEY_WIDTH + ox;
 
+        let data_cell = s.data_rc();
         let (lane0, lane1) = {
-            let midi = s.data.borrow();
+            let midi = data_cell.borrow();
             (
                 W::Layout::y_to_lane(&vp, sy, midi.as_ref(), act),
                 W::Layout::y_to_lane(&vp, cursor_y, midi.as_ref(), act),
@@ -577,7 +592,7 @@ pub fn update_drag_position<W: RollView>(widget: &W, dx: f64, _dy: f64) {
 
         let zx = *s.zoom_x.borrow();
         let mut new_sel = std::collections::HashSet::new();
-        if let Some(midi) = &*s.data.borrow() {
+        if let Some(midi) = &*data_cell.borrow() {
             let tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
             if act < midi.tracks.len() {
                 let x_lo = abs_x0.min(abs_x1);
@@ -617,7 +632,8 @@ pub fn update_drag_position<W: RollView>(widget: &W, dx: f64, _dy: f64) {
     }
 
     if drag_mode == DragMode::BulkMove {
-        if let Some(midi) = &mut *s.data.borrow_mut() {
+        let data_cell = s.data_rc();
+        if let Some(midi) = &mut *data_cell.borrow_mut() {
             let act = *s.active_track.borrow();
             if act >= midi.tracks.len() {
                 return;
@@ -653,6 +669,7 @@ pub fn update_drag_position<W: RollView>(widget: &W, dx: f64, _dy: f64) {
                 n.end_tick = ne.max(0) as u64;
                 n.pitch = np;
             }
+            midi.tracks[act].touch();
         }
         widget.redraw();
         return;
@@ -667,7 +684,8 @@ pub fn update_drag_position<W: RollView>(widget: &W, dx: f64, _dy: f64) {
         None => return,
     };
 
-    if let Some(midi) = &mut *s.data.borrow_mut() {
+    let data_cell = s.data_rc();
+    if let Some(midi) = &mut *data_cell.borrow_mut() {
         let act = *s.active_track.borrow();
         if act >= midi.tracks.len() || idx >= midi.tracks[act].notes.len() {
             return;
@@ -686,6 +704,7 @@ pub fn update_drag_position<W: RollView>(widget: &W, dx: f64, _dy: f64) {
             let ne_raw = cursor_tick.max(0.0) as u64;
             let ne_snapped = snap_tick(ne_raw, midi.ticks_per_beat);
             n.end_tick = ne_snapped.max(n.start_tick + min_dur);
+            midi.tracks[act].touch();
         } else if drag_mode == DragMode::MoveNote {
             let dur = orig.end_tick as i64 - orig.start_tick as i64;
             let start_cursor_tick = s.drag_state.borrow().start_cursor_tick;
@@ -720,6 +739,7 @@ pub fn update_drag_position<W: RollView>(widget: &W, dx: f64, _dy: f64) {
             n.start_tick = ns_snapped;
             n.end_tick = ne.max(0) as u64;
             n.pitch = np;
+            midi.tracks[act].touch();
         }
         widget.redraw();
     }
@@ -769,7 +789,8 @@ fn handle_drag_end<W: RollView>(widget: &W, dx: f64, _dy: f64) {
             let current_x = (sx + dx + ox).max(0.0);
             let act = *s.active_track.borrow();
             let channel = W::Layout::note_channel();
-            if let Some(midi) = &mut *s.data.borrow_mut() {
+            let data_cell = s.data_rc();
+            if let Some(midi) = &mut *data_cell.borrow_mut() {
                 let tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
                 let cur_tick = ((current_x / zx) * tps) as u64;
                 let snapped = snap_tick(cur_tick, midi.ticks_per_beat);
@@ -795,7 +816,8 @@ fn handle_drag_end<W: RollView>(widget: &W, dx: f64, _dy: f64) {
             let current_x = (sx + dx + ox).max(0.0);
             let act = *s.active_track.borrow();
             let channel = W::Layout::note_channel();
-            if let Some(midi) = &mut *s.data.borrow_mut() {
+            let data_cell = s.data_rc();
+            if let Some(midi) = &mut *data_cell.borrow_mut() {
                 let tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
                 let cur_tick = ((current_x / zx) * tps) as u64;
                 let min_len = (midi.ticks_per_beat as u64 / SNAP_SUBDIVISIONS).max(1);
@@ -812,7 +834,8 @@ fn handle_drag_end<W: RollView>(widget: &W, dx: f64, _dy: f64) {
             let zx = *s.zoom_x.borrow();
             let act = *s.active_track.borrow();
             let channel = W::Layout::note_channel();
-            if let Some(midi) = &mut *s.data.borrow_mut() {
+            let data_cell = s.data_rc();
+            if let Some(midi) = &mut *data_cell.borrow_mut() {
                 let tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
                 let delta_ticks = ((dx / zx) * tps).round() as i64;
                 let duration = orig.1.saturating_sub(orig.0);
@@ -891,7 +914,8 @@ fn handle_scroll<W: RollView>(
 
     let zy = *s.zoom_y.borrow();
     let total_rows = {
-        let midi = s.data.borrow();
+        let data_cell = s.data_rc();
+        let midi = data_cell.borrow();
         W::Layout::lane_count(midi.as_ref(), *s.active_track.borrow())
     };
     let max_scroll_y = total_rows * zy - widget.widget_height() as f64;
@@ -957,7 +981,8 @@ fn handle_key_press<W: RollView>(
     if state.contains(gdk::ModifierType::CONTROL_MASK) {
         if keyval == gdk::Key::c || keyval == gdk::Key::C {
             if *s.edit_mode.borrow() == EditMode::Select {
-                if let Some(midi) = &*s.data.borrow() {
+                let data_cell = s.data_rc();
+                if let Some(midi) = &*data_cell.borrow() {
                     let act = *s.active_track.borrow();
                     if act < midi.tracks.len() {
                         let sel = s.selected_notes.borrow();
@@ -1080,7 +1105,8 @@ fn handle_key_press<W: RollView>(
     if let Some(delta) = vel_delta {
         let indices: Vec<usize> = s.selected_notes.borrow().iter().copied().collect();
         if !indices.is_empty() {
-            if let Some(midi) = &mut *s.data.borrow_mut() {
+            let data_cell = s.data_rc();
+            if let Some(midi) = &mut *data_cell.borrow_mut() {
                 let act = *s.active_track.borrow();
                 if act < midi.tracks.len() {
                     for &idx in &indices {
@@ -1088,6 +1114,7 @@ fn handle_key_press<W: RollView>(
                             note.velocity = (note.velocity as i16 + delta).clamp(1, 127) as u8;
                         }
                     }
+                    midi.tracks[act].touch();
                     widget.redraw();
                     changed = true;
                     // Provide audible preview with adjusted velocity on first selected note
@@ -1107,7 +1134,8 @@ fn handle_key_press<W: RollView>(
     if keyval == gdk::Key::Delete || keyval == gdk::Key::BackSpace {
         let indices: Vec<usize> = s.selected_notes.borrow().iter().copied().collect();
         if !indices.is_empty() {
-            if let Some(midi) = &mut *s.data.borrow_mut() {
+            let data_cell = s.data_rc();
+            if let Some(midi) = &mut *data_cell.borrow_mut() {
                 let act = *s.active_track.borrow();
                 if act < midi.tracks.len() {
                     let mut sorted = indices;
@@ -1117,6 +1145,7 @@ fn handle_key_press<W: RollView>(
                             midi.tracks[act].notes.remove(idx);
                         }
                     }
+                    midi.tracks[act].touch();
                     s.selected_notes.borrow_mut().clear();
                     widget.redraw();
                     changed = true;
@@ -1206,8 +1235,9 @@ fn handle_motion<W: RollView>(widget: &W, x: f64, y: f64) {
     }
 
     let vp = widget.build_viewport();
+    let data_cell = s.data_rc();
     if W::Layout::has_pedal_lane() && y >= vp.height - PEDAL_LANE_HEIGHT {
-        if let Some(midi) = &*s.data.borrow() {
+        if let Some(midi) = &*data_cell.borrow() {
             if let Some((_, mode)) = hit_test_pedal(midi, act_track, zx, abs_x) {
                 if mode == DragMode::ResizePedal {
                     widget.set_roll_cursor(Some("col-resize"));
@@ -1230,7 +1260,7 @@ fn handle_motion<W: RollView>(widget: &W, x: f64, y: f64) {
     };
 
     if let Some(target_pitch) = target_pitch {
-        if let Some(midi) = &*s.data.borrow() {
+        if let Some(midi) = &*data_cell.borrow() {
             if let Some(hit) =
                 hit_test_note::<W::Layout>(midi, act_track, zx, zy, abs_x, target_pitch)
             {

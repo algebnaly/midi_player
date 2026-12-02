@@ -62,12 +62,16 @@ mod imp {
             snapshot.push_clip(&graphene::Rect::new(kw, 0.0, width - kw, roll_height));
 
             renderer::render_pitch_lines(snapshot, &vp, &theme);
-            if let Some(midi) = &*self.inner.data.borrow() {
+            let data_cell = self.inner.data_rc();
+            let data_guard = data_cell.borrow();
+            let mut render_cache = self.inner.render_cache.borrow_mut();
+            if let Some(midi) = &*data_guard {
                 shared_renderer::render_beat_grid(snapshot, &vp, midi, &theme);
                 renderer::render_notes(
                     snapshot,
                     &vp,
                     midi,
+                    &mut render_cache,
                     active_track_idx,
                     &*self.inner.selected_notes.borrow(),
                     &theme,
@@ -89,7 +93,7 @@ mod imp {
                     snapshot,
                     &vp,
                     sel,
-                    self.inner.data.borrow().as_ref(),
+                    data_guard.as_ref(),
                     active_track_idx,
                     &theme,
                 );
@@ -97,16 +101,19 @@ mod imp {
             snapshot.pop();
 
             // Render pedal lane at the bottom
-            if let Some(midi) = &*self.inner.data.borrow() {
+            if let Some(midi) = &*data_guard {
                 renderer::render_pedal_lane(
                     snapshot,
                     &vp,
                     midi,
+                    &mut render_cache,
                     active_track_idx,
                     &*self.inner.drag_state.borrow(),
                     &theme,
                 );
             }
+            drop(render_cache);
+            drop(data_guard);
 
             shared_renderer::render_playhead(
                 snapshot,

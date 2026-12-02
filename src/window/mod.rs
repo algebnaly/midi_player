@@ -22,6 +22,7 @@ use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::autosave::RecordingAutosave;
 use crate::config::AppConfig;
 use crate::midi::MidiData;
 use crate::midi_input::MidiInputManager;
@@ -124,6 +125,7 @@ pub fn build_ui(app: &gtk::Application, initial_file: Option<String>) {
         .as_mut()
         .and_then(|p| p.take_recorded_midi_receiver());
     let recorder = Rc::new(RefCell::new(MidiRecorder::new()));
+    let autosave = Rc::new(RefCell::new(Some(RecordingAutosave::new())));
 
     let (midi_manager, midi_ui_rx) = if let Some(p) = &*player.borrow() {
         let (manager, ui_rx) = MidiInputManager::new(p.live_midi_sender(), velocity_curve.clone());
@@ -191,6 +193,7 @@ pub fn build_ui(app: &gtk::Application, initial_file: Option<String>) {
         &header.record_btn,
         &tracks,
         &header.bpm_spin,
+        &status_bar,
         current_midi_path.clone(),
         player.clone(),
         config.soundfont_path.clone(),
@@ -220,6 +223,7 @@ pub fn build_ui(app: &gtk::Application, initial_file: Option<String>) {
         &status_bar,
         player.clone(),
         recorder,
+        autosave,
         recorded_rx,
         is_playing,
         midi_manager,
@@ -236,5 +240,37 @@ pub fn build_ui(app: &gtk::Application, initial_file: Option<String>) {
             &header.bpm_spin,
             &tracks,
         );
+    } else if let Some(recovery_path) = RecordingAutosave::unclean_recovery_file() {
+        let dialog = gtk::AlertDialog::builder()
+            .modal(true)
+            .message("Recover Unsaved Recording?")
+            .detail(format!(
+                "A previous recording session did not finish cleanly.\nBackup found at:\n{}",
+                recovery_path.display()
+            ))
+            .buttons(["Discard", "Recover"])
+            .default_button(1)
+            .cancel_button(0)
+            .build();
+        let current_path_rec = current_midi_path.clone();
+        let player_rec = player.clone();
+        let bpm_spin_rec = header.bpm_spin.clone();
+        let tracks_rec = tracks.clone();
+        let status_rec = status_bar.clone();
+        dialog.choose(Some(&window), None::<&gtk::gio::Cancellable>, move |res| {
+            RecordingAutosave::clear_active_marker();
+            if res == Ok(1) {
+                load_initial_project(
+                    recovery_path.to_string_lossy().into_owned(),
+                    &current_path_rec,
+                    &player_rec,
+                    &bpm_spin_rec,
+                    &tracks_rec,
+                );
+                // Keep unsaved status so Save Project still prompts for a destination.
+                *current_path_rec.borrow_mut() = None;
+                status_rec.set_text("[REC] Recovered unsaved recording backup");
+            }
+        });
     }
 }

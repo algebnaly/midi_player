@@ -8,7 +8,8 @@ use std::rc::Rc;
 
 use crate::velocity_curve::{
     VelocityCurve, VelocityPoint, default_velocity_points, hard_velocity_points,
-    linear_velocity_points, s_curve_velocity_points, soft_velocity_points,
+    linear_velocity_points, range_64_127_velocity_points, s_curve_velocity_points,
+    soft_velocity_points,
 };
 
 use super::overlay::make_floating_panel_draggable;
@@ -47,19 +48,32 @@ pub fn attach_velocity_panel(
     preset_label.add_css_class("panel-hint");
     presets_box.append(&preset_label);
 
-    let linear_btn = Button::with_label("Linear");
-    linear_btn.set_tooltip_text(Some("Standard linear response (1:1)"));
-    let soft_btn = Button::with_label("Soft");
-    soft_btn.set_tooltip_text(Some("Easier to hit higher velocities (concave)"));
-    let hard_btn = Button::with_label("Hard");
-    hard_btn.set_tooltip_text(Some("Requires harder strike for high velocities (convex)"));
-    let s_curve_btn = Button::with_label("S-Curve");
-    s_curve_btn.set_tooltip_text(Some("Compressed dynamic response (S-curve)"));
-
-    presets_box.append(&linear_btn);
-    presets_box.append(&soft_btn);
-    presets_box.append(&hard_btn);
-    presets_box.append(&s_curve_btn);
+    let preset_specs: [(&str, &str, fn() -> Vec<VelocityPoint>); 5] = [
+        ("Linear", "Standard linear response (1:1)", linear_velocity_points),
+        ("Soft", "Easier to hit higher velocities (concave)", soft_velocity_points),
+        (
+            "Hard",
+            "Requires harder strike for high velocities (convex)",
+            hard_velocity_points,
+        ),
+        (
+            "S-Curve",
+            "Compressed dynamic response (S-curve)",
+            s_curve_velocity_points,
+        ),
+        (
+            "64-127",
+            "Affine linear response mapped from 64 to 127",
+            range_64_127_velocity_points,
+        ),
+    ];
+    let mut preset_buttons = Vec::with_capacity(preset_specs.len());
+    for (label, tooltip, build_points) in preset_specs {
+        let btn = Button::with_label(label);
+        btn.set_tooltip_text(Some(tooltip));
+        presets_box.append(&btn);
+        preset_buttons.push((btn, build_points));
+    }
     velocity_panel.append(&presets_box);
 
     let velocity_hint = Label::new(Some(
@@ -233,50 +247,30 @@ pub fn attach_velocity_panel(
     });
     velocity_area.add_controller(velocity_click);
 
+    let apply_points = |points_state: &Rc<RefCell<Vec<VelocityPoint>>>,
+                        area: &gtk::DrawingArea,
+                        curve: &VelocityCurve,
+                        new_points: Vec<VelocityPoint>| {
+        *points_state.borrow_mut() = new_points;
+        curve.set_points(&points_state.borrow());
+        area.queue_draw();
+    };
+
     let points_reset = velocity_points.clone();
     let area_reset = velocity_area.clone();
     let curve_reset = velocity_curve.clone();
     reset_velocity_btn.connect_clicked(move |_| {
-        *points_reset.borrow_mut() = default_velocity_points();
-        curve_reset.set_points(&points_reset.borrow());
-        area_reset.queue_draw();
+        apply_points(&points_reset, &area_reset, &curve_reset, default_velocity_points());
     });
 
-    let points_linear = velocity_points.clone();
-    let area_linear = velocity_area.clone();
-    let curve_linear = velocity_curve.clone();
-    linear_btn.connect_clicked(move |_| {
-        *points_linear.borrow_mut() = linear_velocity_points();
-        curve_linear.set_points(&points_linear.borrow());
-        area_linear.queue_draw();
-    });
-
-    let points_soft = velocity_points.clone();
-    let area_soft = velocity_area.clone();
-    let curve_soft = velocity_curve.clone();
-    soft_btn.connect_clicked(move |_| {
-        *points_soft.borrow_mut() = soft_velocity_points();
-        curve_soft.set_points(&points_soft.borrow());
-        area_soft.queue_draw();
-    });
-
-    let points_hard = velocity_points.clone();
-    let area_hard = velocity_area.clone();
-    let curve_hard = velocity_curve.clone();
-    hard_btn.connect_clicked(move |_| {
-        *points_hard.borrow_mut() = hard_velocity_points();
-        curve_hard.set_points(&points_hard.borrow());
-        area_hard.queue_draw();
-    });
-
-    let points_s_curve = velocity_points.clone();
-    let area_s_curve = velocity_area.clone();
-    let curve_s_curve = velocity_curve.clone();
-    s_curve_btn.connect_clicked(move |_| {
-        *points_s_curve.borrow_mut() = s_curve_velocity_points();
-        curve_s_curve.set_points(&points_s_curve.borrow());
-        area_s_curve.queue_draw();
-    });
+    for (btn, build_points) in preset_buttons {
+        let points_preset = velocity_points.clone();
+        let area_preset = velocity_area.clone();
+        let curve_preset = velocity_curve.clone();
+        btn.connect_clicked(move |_| {
+            apply_points(&points_preset, &area_preset, &curve_preset, build_points());
+        });
+    }
 
     let velocity_panel_toggle = velocity_panel.clone();
     toggle_btn.connect_toggled(move |button| {

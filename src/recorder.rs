@@ -24,6 +24,7 @@ struct OpenRecordedNote {
 struct OpenRecordedPedal {
     track_id: TrackId,
     channel: u8,
+    off_event_index: usize,
     start_tick: u64,
     current_end_tick: u64,
 }
@@ -110,6 +111,7 @@ impl MidiRecorder {
                     channel,
                 });
                 let note_index = track.notes.len() - 1;
+                track.touch();
 
                 self.open_notes.insert(
                     (track_id, channel, pitch),
@@ -152,38 +154,55 @@ impl MidiRecorder {
                             raw_tick
                         };
                         let initial_end = start_tick + 1;
-                        midi.tracks[track_idx].set_pedal_interval(start_tick, initial_end, channel);
+                        let track = &mut midi.tracks[track_idx];
+                        track.control_events.push(ControlEvent {
+                            tick: start_tick,
+                            channel,
+                            controller: 64,
+                            value: 127,
+                        });
+                        track.control_events.push(ControlEvent {
+                            tick: initial_end,
+                            channel,
+                            controller: 64,
+                            value: 0,
+                        });
+                        let off_event_index = track.control_events.len() - 1;
+                        track.touch();
                         self.open_pedals.insert(
                             (track_id, channel),
                             OpenRecordedPedal {
                                 track_id,
                                 channel,
+                                off_event_index,
                                 start_tick,
                                 current_end_tick: initial_end,
                             },
                         );
                         self.touched_tracks.insert(track_id);
                         true
-                    } else if let Some(pedal) = self.open_pedals.remove(&(track_id, channel)) {
+                    } else if let Some(mut pedal) = self.open_pedals.remove(&(track_id, channel)) {
                         let end_tick = self.compute_end_tick(pedal.start_tick, raw_tick, tpb);
-                        midi.tracks[track_idx].move_pedal_interval(
-                            pedal.start_tick,
-                            pedal.current_end_tick,
-                            pedal.start_tick,
-                            end_tick,
-                            channel,
-                        );
-                        true
+                        let track = &mut midi.tracks[track_idx];
+                        if let Some(off_ev) = find_open_pedal_off_mut(track, &mut pedal) {
+                            off_ev.tick = end_tick;
+                            track.touch();
+                            true
+                        } else {
+                            false
+                        }
                     } else {
                         false
                     }
                 } else {
-                    midi.tracks[track_idx].control_events.push(ControlEvent {
+                    let track = &mut midi.tracks[track_idx];
+                    track.control_events.push(ControlEvent {
                         tick: raw_tick,
                         channel,
                         controller,
                         value,
                     });
+                    track.touch();
                     self.touched_tracks.insert(track_id);
                     true
                 }
@@ -203,13 +222,15 @@ impl MidiRecorder {
         let mut changed = false;
 
         for open in self.open_notes.values_mut() {
-            if let Some(track_idx) = midi.track_index(open.track_id)
-                && let Some(note) = find_open_note_mut(&mut midi.tracks[track_idx], open)
-            {
-                let live_end = current_tick.max(open.start_tick + min_len);
-                if note.end_tick != live_end {
-                    note.end_tick = live_end;
-                    changed = true;
+            if let Some(track_idx) = midi.track_index(open.track_id) {
+                let track = &mut midi.tracks[track_idx];
+                if let Some(note) = find_open_note_mut(track, open) {
+                    let live_end = current_tick.max(open.start_tick + min_len);
+                    if note.end_tick != live_end {
+                        note.end_tick = live_end;
+                        track.touch();
+                        changed = true;
+                    }
                 }
             }
         }
@@ -218,15 +239,13 @@ impl MidiRecorder {
             if let Some(track_idx) = midi.track_index(pedal.track_id) {
                 let live_end = current_tick.max(pedal.start_tick + 1);
                 if pedal.current_end_tick != live_end {
-                    midi.tracks[track_idx].move_pedal_interval(
-                        pedal.start_tick,
-                        pedal.current_end_tick,
-                        pedal.start_tick,
-                        live_end,
-                        pedal.channel,
-                    );
-                    pedal.current_end_tick = live_end;
-                    changed = true;
+                    let track = &mut midi.tracks[track_idx];
+                    if let Some(off_ev) = find_open_pedal_off_mut(track, pedal) {
+                        off_ev.tick = live_end;
+                        pedal.current_end_tick = live_end;
+                        track.touch();
+                        changed = true;
+                    }
                 }
             }
         }
@@ -254,18 +273,16 @@ impl MidiRecorder {
 
         let pedal_keys: Vec<(TrackId, u8)> = self.open_pedals.keys().copied().collect();
         for key in pedal_keys {
-            if let Some(pedal) = self.open_pedals.remove(&key)
+            if let Some(mut pedal) = self.open_pedals.remove(&key)
                 && let Some(track_idx) = midi.track_index(pedal.track_id)
             {
                 let end_tick = self.compute_end_tick(pedal.start_tick, raw_tick, tpb);
-                midi.tracks[track_idx].move_pedal_interval(
-                    pedal.start_tick,
-                    pedal.current_end_tick,
-                    pedal.start_tick,
-                    end_tick,
-                    pedal.channel,
-                );
-                changed = true;
+                let track = &mut midi.tracks[track_idx];
+                if let Some(off_ev) = find_open_pedal_off_mut(track, &mut pedal) {
+                    off_ev.tick = end_tick;
+                    track.touch();
+                    changed = true;
+                }
             }
         }
 
@@ -286,9 +303,8 @@ impl MidiRecorder {
             if let Some(track_idx) = midi.track_index(track_id) {
                 let track = &mut midi.tracks[track_idx];
                 resolve_same_pitch_overlaps(&mut track.notes);
-                track
-                    .control_events
-                    .sort_by(|a, b| a.tick.cmp(&b.tick).then_with(|| a.value.cmp(&b.value)));
+                normalize_track_control_events(&mut track.control_events);
+                track.touch();
             }
         }
 
@@ -312,8 +328,10 @@ impl MidiRecorder {
         let Some(track_idx) = midi.track_index(track_id) else {
             return false;
         };
-        if let Some(note) = find_open_note_mut(&mut midi.tracks[track_idx], &mut open) {
+        let track = &mut midi.tracks[track_idx];
+        if let Some(note) = find_open_note_mut(track, &mut open) {
             note.end_tick = end_tick;
+            track.touch();
             true
         } else {
             false
@@ -357,6 +375,32 @@ fn find_open_note_mut<'a>(
     None
 }
 
+fn find_open_pedal_off_mut<'a>(
+    track: &'a mut TrackData,
+    pedal: &mut OpenRecordedPedal,
+) -> Option<&'a mut ControlEvent> {
+    if pedal.off_event_index < track.control_events.len() {
+        let ev = &track.control_events[pedal.off_event_index];
+        if ev.controller == 64
+            && ev.value == 0
+            && ev.channel == pedal.channel
+            && ev.tick == pedal.current_end_tick
+        {
+            return Some(&mut track.control_events[pedal.off_event_index]);
+        }
+    }
+    if let Some(pos) = track.control_events.iter().rposition(|ev| {
+        ev.controller == 64
+            && ev.value == 0
+            && ev.channel == pedal.channel
+            && ev.tick == pedal.current_end_tick
+    }) {
+        pedal.off_event_index = pos;
+        return Some(&mut track.control_events[pos]);
+    }
+    None
+}
+
 /// Sort notes by `start_tick` (preserving insertion order for ties) and prevent
 /// overlapping notes on the same `(channel, pitch)`.
 fn resolve_same_pitch_overlaps(notes: &mut Vec<Note>) {
@@ -382,6 +426,58 @@ fn resolve_same_pitch_overlaps(notes: &mut Vec<Note>) {
     }
 
     *notes = cleaned;
+}
+
+/// Sort all control events chronologically and merge overlapping CC 64
+/// sustain-pedal intervals per channel cleanly.
+fn normalize_track_control_events(control_events: &mut Vec<ControlEvent>) {
+    if control_events.is_empty() {
+        return;
+    }
+
+    let mut pedal_by_channel: HashMap<u8, Vec<ControlEvent>> = HashMap::new();
+    let mut merged: Vec<ControlEvent> = Vec::with_capacity(control_events.len());
+
+    for ev in control_events.drain(..) {
+        if ev.controller == 64 {
+            pedal_by_channel.entry(ev.channel).or_default().push(ev);
+        } else {
+            merged.push(ev);
+        }
+    }
+
+    for (channel, mut cc64) in pedal_by_channel {
+        cc64.sort_by(|a, b| a.tick.cmp(&b.tick).then_with(|| a.value.cmp(&b.value)));
+        let mut depth: usize = 0;
+        let mut open_start: u64 = 0;
+        for ev in cc64 {
+            if ev.value >= 64 {
+                if depth == 0 {
+                    open_start = ev.tick;
+                    merged.push(ControlEvent {
+                        tick: ev.tick,
+                        channel,
+                        controller: 64,
+                        value: 127,
+                    });
+                }
+                depth += 1;
+            } else if depth > 0 {
+                depth -= 1;
+                if depth == 0 {
+                    merged.push(ControlEvent {
+                        tick: ev.tick.max(open_start + 1),
+                        channel,
+                        controller: 64,
+                        value: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    merged.sort_by(|a, b| a.tick.cmp(&b.tick).then_with(|| a.value.cmp(&b.value)));
+    *control_events = merged;
 }
 
 #[cfg(test)]
@@ -600,6 +696,58 @@ mod tests {
         assert_eq!(
             (notes[3].pitch, notes[3].start_tick, notes[3].end_tick),
             (67, 480, 1440)
+        );
+    }
+
+    #[test]
+    fn overdub_overlapping_pedals_merge_and_interleaved_cc_preserves_open_pedal() {
+        let mut midi = test_midi();
+        let track_id = midi.tracks[0].id;
+        // Pre-existing pedal [0..960]
+        midi.tracks[0].set_pedal_interval(0, 960, 0);
+
+        let mut rec = MidiRecorder::new();
+        rec.start();
+        // Press pedal at 0.5s (480 ticks)
+        assert!(rec.process_event(
+            &mut midi,
+            RecordedMidiEvent {
+                time_seconds: 0.5,
+                event: LiveMidiEvent::ControlChange {
+                    track_id,
+                    synth_index: 0,
+                    channel: 0,
+                    controller: 64,
+                    value: 127,
+                },
+            }
+        ));
+        // Interleaved Mod Wheel CC at 0.75s (720 ticks)
+        assert!(rec.process_event(
+            &mut midi,
+            RecordedMidiEvent {
+                time_seconds: 0.75,
+                event: LiveMidiEvent::ControlChange {
+                    track_id,
+                    synth_index: 0,
+                    channel: 0,
+                    controller: 1,
+                    value: 64,
+                },
+            }
+        ));
+        // Stretch held pedal to 1.5s (1440 ticks) in-place
+        assert!(rec.advance_playhead(&mut midi, 1.5));
+        rec.stop(&mut midi, 1.5);
+
+        let intervals = midi.tracks[0].pedal_intervals();
+        assert_eq!(intervals.len(), 1);
+        assert_eq!((intervals[0].start_tick, intervals[0].end_tick), (0, 1440));
+        assert!(
+            midi.tracks[0]
+                .control_events
+                .iter()
+                .any(|e| e.controller == 1 && e.tick == 720 && e.value == 64)
         );
     }
 }

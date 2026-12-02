@@ -122,6 +122,8 @@ pub struct TrackData {
     pub control_events: Vec<ControlEvent>,
     #[serde(skip, default)]
     pub synth_index: usize,
+    #[serde(skip, default)]
+    pub revision: u64,
     pub synth_source: SynthSource,
     pub mixer: TrackMixerSettings,
     pub input: TrackInputSettings,
@@ -162,6 +164,7 @@ impl MidiData {
                 notes: Vec::new(),
                 control_events: Vec::new(),
                 synth_index: 0,
+                revision: 0,
                 synth_source: SynthSource::default(),
                 mixer: TrackMixerSettings::default(),
                 input: TrackInputSettings::default(),
@@ -175,6 +178,7 @@ impl MidiData {
                     notes: Vec::new(),
                     control_events: Vec::new(),
                     synth_index,
+                    revision: 0,
                     synth_source: SynthSource::default(),
                     mixer: TrackMixerSettings::default(),
                     input: TrackInputSettings::default(),
@@ -205,12 +209,19 @@ impl MidiData {
             notes: Vec::new(),
             control_events: Vec::new(),
             synth_index,
+            revision: 0,
             synth_source: SynthSource::default(),
             mixer: TrackMixerSettings::default(),
             input: TrackInputSettings::default(),
             mode: TrackMode::default(),
         });
         id
+    }
+
+    pub fn touch_all_tracks(&mut self) {
+        for track in &mut self.tracks {
+            track.touch();
+        }
     }
 
     pub fn duplicate_track(&mut self, track_id: TrackId) -> Option<TrackId> {
@@ -230,6 +241,7 @@ impl MidiData {
                 notes: source.notes.clone(),
                 control_events: source.control_events.clone(),
                 synth_index: source.synth_index,
+                revision: 0,
                 synth_source: source.synth_source.clone(),
                 mixer: source.mixer,
                 input: TrackInputSettings {
@@ -511,6 +523,7 @@ impl MidiData {
                     notes,
                     control_events,
                     synth_index: 0,
+                    revision: 0,
                     synth_source: SynthSource::SoundFont {
                         path: String::new(),
                         bank: 0,
@@ -530,6 +543,7 @@ impl MidiData {
                 notes: vec![],
                 control_events: vec![],
                 synth_index: 0,
+                revision: 0,
                 synth_source: SynthSource::default(),
                 mixer: TrackMixerSettings::default(),
                 input: TrackInputSettings::default(),
@@ -713,6 +727,11 @@ pub struct PedalInterval {
 }
 
 impl TrackData {
+    #[inline]
+    pub fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub fn is_audible(&self, has_solo: bool) -> bool {
         !self.mixer.mute && (!has_solo || self.mixer.solo)
     }
@@ -724,7 +743,12 @@ impl TrackData {
             .iter()
             .filter(|e| e.controller == 64)
             .collect();
-        ccs.sort_by(|a, b| a.tick.cmp(&b.tick).then_with(|| a.value.cmp(&b.value)));
+        let is_sorted = ccs
+            .windows(2)
+            .all(|w| (w[0].tick, w[0].value) <= (w[1].tick, w[1].value));
+        if !is_sorted {
+            ccs.sort_by(|a, b| a.tick.cmp(&b.tick).then_with(|| a.value.cmp(&b.value)));
+        }
 
         let mut intervals = Vec::new();
         let mut current_on: Option<(u64, u8)> = None;
@@ -782,6 +806,7 @@ impl TrackData {
         });
         self.control_events
             .sort_by(|a, b| a.tick.cmp(&b.tick).then_with(|| a.value.cmp(&b.value)));
+        self.touch();
     }
 
     /// Delete a sustain pedal interval that covers `tick`.
@@ -794,6 +819,7 @@ impl TrackData {
             self.control_events.retain(|e| {
                 !(e.controller == 64 && e.tick >= target.start_tick && e.tick <= target.end_tick)
             });
+            self.touch();
             return true;
         }
         false
@@ -847,6 +873,7 @@ mod tests {
                 notes,
                 control_events: Vec::new(),
                 synth_index: 0,
+                revision: 0,
                 synth_source: SynthSource::default(),
                 mixer: TrackMixerSettings::default(),
                 input: TrackInputSettings::default(),
@@ -986,6 +1013,7 @@ mod tests {
             notes: vec![note(60, 0, 480)],
             control_events: Vec::new(),
             synth_index: 0,
+            revision: 0,
             synth_source: SynthSource::default(),
             mixer: TrackMixerSettings::default(),
             input: TrackInputSettings::default(),

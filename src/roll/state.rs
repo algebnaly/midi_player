@@ -1,5 +1,6 @@
 //! Mutable roll state shared by piano and drum GObject widgets.
 
+use super::cache::RollRenderCache;
 use super::types::{
     DragState, EditMode, GhostNotes, SelectionRect, has_exact_note, note_name, put_note_length,
     snap_tick_to_beat,
@@ -9,6 +10,7 @@ use gtk::gdk;
 use gtk4 as gtk;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Instant;
 
 #[derive(Debug)]
@@ -23,7 +25,8 @@ pub struct PendingPutNote {
 }
 
 pub struct RollState {
-    pub data: RefCell<Option<MidiData>>,
+    pub shared_data: RefCell<Rc<RefCell<Option<MidiData>>>>,
+    pub render_cache: RefCell<RollRenderCache>,
     pub active_track: RefCell<usize>,
     pub selected_notes: RefCell<HashSet<usize>>,
 
@@ -71,7 +74,8 @@ pub struct RollState {
 impl Default for RollState {
     fn default() -> Self {
         Self {
-            data: RefCell::new(None),
+            shared_data: RefCell::new(Rc::new(RefCell::new(None))),
+            render_cache: RefCell::new(RollRenderCache::default()),
             active_track: RefCell::new(0),
             selected_notes: RefCell::new(HashSet::new()),
             playhead_time: RefCell::new(0.0),
@@ -142,15 +146,31 @@ impl RollState {
         *self.status_callback.borrow_mut() = Some(Box::new(f));
     }
 
-    pub fn set_data(&self, midi: MidiData) {
-        *self.data.borrow_mut() = Some(midi);
+    pub fn bind_shared_data(&self, shared: Rc<RefCell<Option<MidiData>>>) {
+        *self.shared_data.borrow_mut() = shared;
+    }
+
+    #[inline]
+    pub fn data_rc(&self) -> Rc<RefCell<Option<MidiData>>> {
+        Rc::clone(&self.shared_data.borrow())
+    }
+
+    pub fn with_data<R>(&self, f: impl FnOnce(&MidiData) -> R) -> Option<R> {
+        let cell = self.data_rc();
+        let guard = cell.borrow();
+        guard.as_ref().map(f)
+    }
+
+    pub fn with_data_mut<R>(&self, f: impl FnOnce(&mut MidiData) -> R) -> Option<R> {
+        let cell = self.data_rc();
+        let mut guard = cell.borrow_mut();
+        guard.as_mut().map(f)
+    }
+
+    pub fn reset_selection(&self) {
         *self.active_track.borrow_mut() = 0;
         self.selected_notes.borrow_mut().clear();
         self.pending_put_notes.borrow_mut().clear();
-    }
-
-    pub fn update_data(&self, midi: MidiData) {
-        *self.data.borrow_mut() = Some(midi);
     }
 
     pub fn notify_data_changed(&self) {
@@ -160,16 +180,13 @@ impl RollState {
     }
 
     pub fn get_data_clone(&self) -> Option<MidiData> {
-        self.data.borrow().clone()
+        self.data_rc().borrow().clone()
     }
 
     pub fn get_playhead_tick(&self) -> f64 {
         let time = *self.playhead_time.borrow();
-        if let Some(midi) = &*self.data.borrow() {
-            midi.seconds_to_tick(time)
-        } else {
-            0.0
-        }
+        self.with_data(|midi| midi.seconds_to_tick(time))
+            .unwrap_or(0.0)
     }
 
     pub fn active_track_index(&self) -> usize {
@@ -178,19 +195,13 @@ impl RollState {
 
     pub fn active_track_id(&self) -> Option<TrackId> {
         let index = self.active_track_index();
-        self.data
-            .borrow()
-            .as_ref()
-            .and_then(|midi| midi.tracks.get(index))
-            .map(|track| track.id)
+        self.with_data(|midi| midi.tracks.get(index).map(|track| track.id))
+            .flatten()
     }
 
     pub fn track_synth_index(&self, track_idx: usize) -> usize {
-        self.data
-            .borrow()
-            .as_ref()
-            .and_then(|midi| midi.tracks.get(track_idx))
-            .map(|track| track.synth_index)
+        self.with_data(|midi| midi.tracks.get(track_idx).map(|track| track.synth_index))
+            .flatten()
             .unwrap_or(track_idx)
     }
 
@@ -325,31 +336,30 @@ impl RollState {
         let playhead_tick = self.get_playhead_tick().max(0.0).floor() as u64;
         let active_track = *self.active_track.borrow();
         let length_quantization_enabled = *self.put_length_quantization_enabled.borrow();
-        let pending = if let Some(midi) = &mut *self.data.borrow_mut() {
-            let start_tick = snap_tick_to_beat(playhead_tick, midi.ticks_per_beat);
-            let duration = u64::from(midi.ticks_per_beat).max(1);
-            let Some(track) = midi.tracks.get_mut(active_track) else {
-                return false;
-            };
-            track.notes.push(Note {
-                pitch,
-                velocity,
-                start_tick,
-                end_tick: start_tick + duration,
-                channel,
-            });
-            Some(PendingPutNote {
-                track_index: active_track,
-                note_index: track.notes.len() - 1,
-                start_tick,
-                pitch,
-                channel,
-                started_at: occurred_at,
-                length_quantization_enabled,
+        let pending = self
+            .with_data_mut(|midi| {
+                let start_tick = snap_tick_to_beat(playhead_tick, midi.ticks_per_beat);
+                let duration = u64::from(midi.ticks_per_beat).max(1);
+                let track = midi.tracks.get_mut(active_track)?;
+                track.notes.push(Note {
+                    pitch,
+                    velocity,
+                    start_tick,
+                    end_tick: start_tick + duration,
+                    channel,
+                });
+                track.touch();
+                Some(PendingPutNote {
+                    track_index: active_track,
+                    note_index: track.notes.len() - 1,
+                    start_tick,
+                    pitch,
+                    channel,
+                    started_at: occurred_at,
+                    length_quantization_enabled,
+                })
             })
-        } else {
-            None
-        };
+            .flatten();
 
         if let Some(pending) = pending {
             self.pending_put_notes
@@ -377,44 +387,46 @@ impl RollState {
             .as_secs_f64();
 
         let mut deleted_duplicate = None;
-        let changed = if let Some(midi) = &mut *self.data.borrow_mut() {
-            let duration = put_note_length(
-                pending.length_quantization_enabled,
-                elapsed_seconds,
-                midi.get_bpm(),
-                midi.ticks_per_beat,
-            );
-            let end_tick = pending.start_tick + duration;
-            if let Some(track) = midi.tracks.get_mut(pending.track_index) {
-                let pending_still_exists =
-                    track.notes.get(pending.note_index).is_some_and(|note| {
-                        note.start_tick == pending.start_tick
-                            && note.pitch == pending.pitch
-                            && note.channel == pending.channel
-                    });
-                if !pending_still_exists {
-                    false
-                } else if has_exact_note(
-                    &track.notes,
-                    Some(pending.note_index),
-                    pending.channel,
-                    pending.pitch,
-                    pending.start_tick,
-                    end_tick,
-                ) {
-                    track.notes.remove(pending.note_index);
-                    deleted_duplicate = Some((pending.track_index, pending.note_index));
-                    true
+        let changed = self
+            .with_data_mut(|midi| {
+                let duration = put_note_length(
+                    pending.length_quantization_enabled,
+                    elapsed_seconds,
+                    midi.get_bpm(),
+                    midi.ticks_per_beat,
+                );
+                let end_tick = pending.start_tick + duration;
+                if let Some(track) = midi.tracks.get_mut(pending.track_index) {
+                    let pending_still_exists =
+                        track.notes.get(pending.note_index).is_some_and(|note| {
+                            note.start_tick == pending.start_tick
+                                && note.pitch == pending.pitch
+                                && note.channel == pending.channel
+                        });
+                    if !pending_still_exists {
+                        false
+                    } else if has_exact_note(
+                        &track.notes,
+                        Some(pending.note_index),
+                        pending.channel,
+                        pending.pitch,
+                        pending.start_tick,
+                        end_tick,
+                    ) {
+                        track.notes.remove(pending.note_index);
+                        track.touch();
+                        deleted_duplicate = Some((pending.track_index, pending.note_index));
+                        true
+                    } else {
+                        track.notes[pending.note_index].end_tick = end_tick;
+                        track.touch();
+                        true
+                    }
                 } else {
-                    track.notes[pending.note_index].end_tick = end_tick;
-                    true
+                    false
                 }
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+            })
+            .unwrap_or(false);
 
         if changed {
             if let Some((track_index, note_index)) = deleted_duplicate {

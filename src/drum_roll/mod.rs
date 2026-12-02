@@ -52,7 +52,10 @@ mod imp {
             let vp = obj.build_viewport();
             let theme = default_theme();
             let active_track_idx = *self.inner.active_track.borrow();
-            let drum_map = self.inner.data.borrow().as_ref().and_then(|midi| {
+            let data_cell = self.inner.data_rc();
+            let data_guard = data_cell.borrow();
+            let mut render_cache = self.inner.render_cache.borrow_mut();
+            let drum_map = data_guard.as_ref().and_then(|midi| {
                 midi.tracks
                     .get(active_track_idx)
                     .and_then(|track| match &track.mode {
@@ -69,12 +72,13 @@ mod imp {
 
             if let Some(ref dm) = drum_map {
                 renderer::render_drum_grid(snapshot, &vp, dm, &theme);
-                if let Some(midi) = &*self.inner.data.borrow() {
+                if let Some(midi) = &*data_guard {
                     shared_renderer::render_beat_grid(snapshot, &vp, midi, &theme);
                     renderer::render_drum_notes(
                         snapshot,
                         &vp,
                         midi,
+                        &mut render_cache,
                         dm,
                         active_track_idx,
                         &*self.inner.selected_notes.borrow(),
@@ -104,12 +108,14 @@ mod imp {
                         snapshot,
                         &vp,
                         sel,
-                        self.inner.data.borrow().as_ref(),
+                        data_guard.as_ref(),
                         active_track_idx,
                         &theme,
                     );
                 }
             }
+            drop(render_cache);
+            drop(data_guard);
             snapshot.pop();
 
             let pango_ctx = obj.pango_context();
@@ -156,13 +162,17 @@ impl DrumRollWidget {
 
     pub fn set_active_track(&self, track_idx: usize) {
         <Self as RollView>::set_active_track(self, track_idx);
-        if let Some(midi) = &*self.state().data.borrow() {
-            if matches!(
-                midi.tracks.get(track_idx).map(|track| &track.mode),
-                Some(TrackMode::Drum(_))
-            ) {
-                *self.state().scroll_y.borrow_mut() = 0.0;
-            }
+        let is_drum = self
+            .state()
+            .with_data(|midi| {
+                matches!(
+                    midi.tracks.get(track_idx).map(|track| &track.mode),
+                    Some(TrackMode::Drum(_))
+                )
+            })
+            .unwrap_or(false);
+        if is_drum {
+            *self.state().scroll_y.borrow_mut() = 0.0;
         }
         gtk::prelude::WidgetExt::queue_draw(self);
     }

@@ -4,8 +4,9 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::autosave::RecordingAutosave;
 use crate::midi::MidiData;
 use crate::midi_input::{MidiInputManager, RecordedMidiEvent};
 use crate::piano_roll::types::EditMode;
@@ -45,6 +46,7 @@ pub fn wire_playback(
     status_bar: &gtk::Label,
     player: Rc<RefCell<Option<Player>>>,
     recorder: Rc<RefCell<MidiRecorder>>,
+    autosave: Rc<RefCell<Option<RecordingAutosave>>>,
     recorded_rx: Option<crossbeam_channel::Receiver<RecordedMidiEvent>>,
     is_playing: Rc<RefCell<bool>>,
     midi_manager: Rc<RefCell<Option<MidiInputManager>>>,
@@ -52,6 +54,8 @@ pub fn wire_playback(
 ) {
     let recorded_rx = Rc::new(recorded_rx);
     let syncing_record_btn = Rc::new(Cell::new(false));
+    let last_autosave = Rc::new(Cell::new(Instant::now()));
+    let autosave_dirty = Rc::new(Cell::new(false));
 
     let finalize_recording: Rc<dyn Fn(bool)> = {
         let pr = piano_roll.clone();
@@ -59,6 +63,8 @@ pub fn wire_playback(
         let status_bar = status_bar.clone();
         let player = player.clone();
         let recorder = recorder.clone();
+        let autosave = autosave.clone();
+        let autosave_dirty = autosave_dirty.clone();
         let recorded_rx = recorded_rx.clone();
         let is_playing = is_playing.clone();
 
@@ -69,10 +75,24 @@ pub fn wire_playback(
                 .map(|p| p.get_time())
                 .unwrap_or_else(|| pr.get_playhead_time());
 
-            let Some(mut midi) = pr.get_data_clone() else {
+            let recorded_count = pr.with_midi_mut(|midi| {
+                let mut rec = recorder.borrow_mut();
+                if let Some(rx) = recorded_rx.as_ref() {
+                    for ev in rx.try_iter() {
+                        rec.process_event(midi, ev);
+                    }
+                }
+                rec.stop(midi, stop_time)
+            });
+
+            let Some(recorded_count) = recorded_count else {
                 recorder
                     .borrow_mut()
                     .stop(&mut MidiData::new_empty(&[]), 0.0);
+                if let Some(save) = &*autosave.borrow() {
+                    save.finish_recording(None);
+                }
+                autosave_dirty.set(false);
                 if let Some(p) = &*player.borrow() {
                     p.set_recording(false);
                     if pause_transport {
@@ -84,23 +104,21 @@ pub fn wire_playback(
                 return;
             };
 
-            let recorded_count = {
-                let mut rec = recorder.borrow_mut();
-                if let Some(rx) = recorded_rx.as_ref() {
-                    for ev in rx.try_iter() {
-                        rec.process_event(&mut midi, ev);
-                    }
-                }
-                rec.stop(&mut midi, stop_time)
-            };
+            let final_snapshot = pr.get_data_clone();
+            if let Some(save) = &*autosave.borrow() {
+                save.finish_recording(final_snapshot.clone());
+            }
+            autosave_dirty.set(false);
 
-            pr.sync_midi_data(midi.clone());
+            pr.redraw_active();
             tracks.refresh_previews();
             pr.set_recording_status(None);
 
             if let Some(p) = &*player.borrow() {
                 p.set_recording(false);
-                if let Err(e) = p.hot_swap(midi, stop_time) {
+                if let Some(midi) = final_snapshot
+                    && let Err(e) = p.hot_swap(midi, stop_time)
+                {
                     eprintln!("Failed to sync recorded MIDI data: {e}");
                 }
                 if pause_transport {
@@ -135,8 +153,10 @@ pub fn wire_playback(
             rec.set_quantize(enabled);
             rec.is_recording()
         };
-        if is_rec && let Some(midi) = pr_quant.get_data_clone() {
-            let banner = format_recording_banner(&midi, pr_quant.active_track_index(), enabled);
+        if is_rec
+            && let Some(banner) = pr_quant
+                .with_midi(|midi| format_recording_banner(midi, pr_quant.active_track_index(), enabled))
+        {
             pr_quant.set_recording_status(Some(banner));
         }
         pr_quant.grab_focus();
@@ -146,6 +166,9 @@ pub fn wire_playback(
     let pr_rec = piano_roll.clone();
     let player_rec = player.clone();
     let recorder_rec = recorder.clone();
+    let autosave_rec = autosave.clone();
+    let last_autosave_rec = last_autosave.clone();
+    let autosave_dirty_rec = autosave_dirty.clone();
     let recorded_rx_rec = recorded_rx.clone();
     let is_playing_rec = is_playing.clone();
     let midi_manager_rec = midi_manager.clone();
@@ -171,6 +194,11 @@ pub fn wire_playback(
                 rec.set_quantize(quantize);
                 rec.start();
             }
+            if let Some(save) = &*autosave_rec.borrow() {
+                save.mark_active();
+            }
+            last_autosave_rec.set(Instant::now());
+            autosave_dirty_rec.set(false);
 
             if let Some(midi) = pr_rec.get_data_clone() {
                 let active_idx = pr_rec.active_track_index();
@@ -383,9 +411,13 @@ pub fn wire_playback(
     window.add_controller(key_ctrl);
 
     // --- 16ms UI & live-recording poll timer ---
+    const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(15);
     let pr_timer = piano_roll.clone();
     let player_timer = player.clone();
     let recorder_timer = recorder.clone();
+    let autosave_timer = autosave.clone();
+    let last_autosave_timer = last_autosave;
+    let autosave_dirty_timer = autosave_dirty;
     let recorded_rx_timer = recorded_rx.clone();
     let is_playing_timer = is_playing.clone();
     glib::timeout_add_local(Duration::from_millis(16), move || {
@@ -397,24 +429,36 @@ pub fn wire_playback(
                 .map(|p| p.get_time())
                 .unwrap_or_else(|| pr_timer.get_playhead_time());
 
-            if let Some(mut midi) = pr_timer.get_data_clone() {
-                let mut modified = false;
-                {
+            let modified = pr_timer
+                .with_midi_mut(|midi| {
+                    let mut changed = false;
                     let mut rec = recorder_timer.borrow_mut();
                     if let Some(rx) = recorded_rx_timer.as_ref() {
                         for ev in rx.try_iter() {
-                            if rec.process_event(&mut midi, ev) {
-                                modified = true;
+                            if rec.process_event(midi, ev) {
+                                changed = true;
                             }
                         }
                     }
-                    if rec.advance_playhead(&mut midi, playhead_time) {
-                        modified = true;
+                    if rec.advance_playhead(midi, playhead_time) {
+                        changed = true;
                     }
-                }
-                if modified {
-                    pr_timer.sync_midi_data(midi);
-                }
+                    changed
+                })
+                .unwrap_or(false);
+            if modified {
+                autosave_dirty_timer.set(true);
+                pr_timer.redraw_active();
+            }
+
+            if autosave_dirty_timer.get()
+                && last_autosave_timer.get().elapsed() >= AUTOSAVE_INTERVAL
+                && let Some(snapshot) = pr_timer.get_data_clone()
+                && let Some(save) = &*autosave_timer.borrow()
+            {
+                save.save_snapshot(snapshot);
+                autosave_dirty_timer.set(false);
+                last_autosave_timer.set(Instant::now());
             }
         }
 
@@ -450,24 +494,25 @@ pub fn wire_playback(
                 .as_ref()
                 .map(|p| p.get_time())
                 .unwrap_or(time);
-            if let Some(mut midi) = pr_seek.get_data_clone() {
-                let mut changed = false;
-                {
+            let changed = pr_seek
+                .with_midi_mut(|midi| {
+                    let mut changed = false;
                     let mut rec = recorder_seek.borrow_mut();
                     if let Some(rx) = recorded_rx_seek.as_ref() {
                         for ev in rx.try_iter() {
-                            if rec.process_event(&mut midi, ev) {
+                            if rec.process_event(midi, ev) {
                                 changed = true;
                             }
                         }
                     }
-                    if rec.flush_open_at(&mut midi, pre_seek_time) {
+                    if rec.flush_open_at(midi, pre_seek_time) {
                         changed = true;
                     }
-                }
-                if changed {
-                    pr_seek.sync_midi_data(midi);
-                }
+                    changed
+                })
+                .unwrap_or(false);
+            if changed {
+                pr_seek.redraw_active();
             }
         }
         if let Some(p) = &*player_seek.borrow() {
@@ -482,20 +527,20 @@ pub fn wire_playback(
     let recorder_data_changed = recorder;
     let midi_manager_data_changed = midi_manager.clone();
     piano_roll.connect_data_changed(move || {
-        if let Some(midi) = pr_data_changed.get_data_clone() {
+        pr_data_changed.with_midi(|midi| {
             let active_idx = pr_data_changed.active_track_index();
             if let Some(manager) = midi_manager_data_changed.borrow().as_ref() {
-                apply_midi_input_route(manager, &midi, active_idx);
+                apply_midi_input_route(manager, midi, active_idx);
             }
             let (is_rec, quant) = {
                 let rec = recorder_data_changed.borrow();
                 (rec.is_recording(), rec.quantize())
             };
             if is_rec {
-                let banner = format_recording_banner(&midi, active_idx, quant);
+                let banner = format_recording_banner(midi, active_idx, quant);
                 pr_data_changed.set_recording_status(Some(banner));
             }
-        }
+        });
         if *is_playing_changed.borrow()
             && let Some(p) = &*player_data_changed.borrow()
             && let Some(midi) = pr_data_changed.get_data_clone()
@@ -549,10 +594,12 @@ pub fn wire_playback(
     let player_shutdown = player.clone();
     let midi_manager_shutdown = midi_manager;
     let rec_btn_shutdown = record_btn.clone();
+    let autosave_shutdown = autosave;
     window.connect_close_request(move |_| {
         if rec_btn_shutdown.is_active() {
             rec_btn_shutdown.set_active(false);
         }
+        *autosave_shutdown.borrow_mut() = None;
         if let Some(manager) = midi_manager_shutdown.borrow_mut().as_mut() {
             manager.disconnect();
         }

@@ -2,17 +2,175 @@
 
 use gtk::prelude::*;
 use gtk4 as gtk;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use crate::audio_export::{
     WavBitDepth, export_mp3, export_wav_with_depth, normalize_mp3_sample_rate,
 };
 use crate::midi::{MidiData, TrackMode};
-use crate::player::Player;
+use crate::player::{OfflineRenderRestore, Player};
 use crate::project::{PROJECT_EXTENSION, ProjectFile};
 
 use super::helpers::TrackUi;
+
+#[derive(Clone, Copy)]
+enum AudioExportFormat {
+    Wav(WavBitDepth),
+    Mp3,
+}
+
+impl AudioExportFormat {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Wav(_) => "WAV",
+            Self::Mp3 => "MP3",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Wav(_) => "wav",
+            Self::Mp3 => "mp3",
+        }
+    }
+
+    fn detail_label(self) -> &'static str {
+        match self {
+            Self::Wav(depth) => depth.label(),
+            Self::Mp3 => "320 kbps",
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_background_audio_export(
+    path: PathBuf,
+    midi: MidiData,
+    format: AudioExportFormat,
+    sample_rate: u32,
+    player_cell: Rc<RefCell<Option<Player>>>,
+    export_busy: Rc<Cell<bool>>,
+    export_wav_btn: gtk::Button,
+    export_mp3_btn: gtk::Button,
+    open_btn: gtk::Button,
+    status_bar: gtk::Label,
+) {
+    if export_busy.get() {
+        status_bar.set_text("[Export] Another export is already running");
+        return;
+    }
+
+    let prepared = {
+        let mut p_ref = player_cell.borrow_mut();
+        let Some(player) = p_ref.as_mut() else {
+            status_bar.set_text("[Export] Audio backend unavailable");
+            return;
+        };
+        player.prepare_offline_render(&midi, sample_rate)
+    };
+
+    let job = match prepared {
+        Ok(job) => job,
+        Err(err) => {
+            eprintln!("Failed to prepare offline render: {err}");
+            status_bar.set_text(&format!("[Export] Failed: {err}"));
+            return;
+        }
+    };
+
+    let total_frames = job.total_frames().max(1);
+    let progress = Arc::new(AtomicUsize::new(0));
+    let worker_progress = Arc::clone(&progress);
+    let (done_tx, done_rx) =
+        crossbeam_channel::bounded::<(OfflineRenderRestore, Result<(), String>, u32)>(1);
+
+    export_busy.set(true);
+    export_wav_btn.set_sensitive(false);
+    export_mp3_btn.set_sensitive(false);
+    open_btn.set_sensitive(false);
+    status_bar.set_text(&format!("[Export] Rendering {} (0%)...", format.tag()));
+    println!(
+        "Rendering {} audio offline ({} Hz, {})...",
+        format.tag(),
+        sample_rate,
+        format.detail_label()
+    );
+
+    let export_path = path.clone();
+    std::thread::spawn(move || {
+        let (left, right, rendered_rate, restore) = job.run(Some(&worker_progress));
+        let write_result = match format {
+            AudioExportFormat::Wav(depth) => {
+                export_wav_with_depth(&export_path, &left, &right, rendered_rate, depth)
+                    .map_err(|e| e.to_string())
+            }
+            AudioExportFormat::Mp3 => {
+                export_mp3(&export_path, &left, &right, rendered_rate).map_err(|e| e.to_string())
+            }
+        };
+        let _ = done_tx.send((restore, write_result, rendered_rate));
+    });
+
+    glib::timeout_add_local(Duration::from_millis(100), move || {
+        match done_rx.try_recv() {
+            Ok((restore, result, rendered_rate)) => {
+                if let Some(player) = player_cell.borrow_mut().as_mut() {
+                    player.finish_offline_render(restore);
+                }
+                export_busy.set(false);
+                export_wav_btn.set_sensitive(true);
+                export_mp3_btn.set_sensitive(true);
+                open_btn.set_sensitive(true);
+
+                match result {
+                    Ok(()) => {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("output");
+                        println!(
+                            "✅ Successfully exported {} ({} Hz, {}): {}",
+                            format.tag(),
+                            rendered_rate,
+                            format.detail_label(),
+                            path.display()
+                        );
+                        status_bar.set_text(&format!(
+                            "[Export] Saved {} ({} Hz, {})",
+                            name,
+                            rendered_rate,
+                            format.detail_label()
+                        ));
+                    }
+                    Err(err) => {
+                        eprintln!("Failed to export {}: {err}", format.tag());
+                        status_bar.set_text(&format!("[Export] {} failed: {err}", format.tag()));
+                    }
+                }
+                glib::ControlFlow::Break
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => {
+                let done = progress.load(Ordering::Relaxed);
+                let pct = ((done.saturating_mul(100)) / total_frames).min(99);
+                status_bar.set_text(&format!("[Export] Rendering {} ({pct}%)...", format.tag()));
+                glib::ControlFlow::Continue
+            }
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                export_busy.set(false);
+                export_wav_btn.set_sensitive(true);
+                export_mp3_btn.set_sensitive(true);
+                open_btn.set_sensitive(true);
+                status_bar.set_text("[Export] Background worker disconnected unexpectedly");
+                glib::ControlFlow::Break
+            }
+        }
+    });
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn wire_file_actions(
@@ -25,6 +183,7 @@ pub fn wire_file_actions(
     record_btn: &gtk::ToggleButton,
     tracks: &TrackUi,
     bpm_spin: &gtk::SpinButton,
+    status_bar: &gtk::Label,
     current_midi_path: Rc<RefCell<Option<String>>>,
     player: Rc<RefCell<Option<Player>>>,
     def_sf2: String,
@@ -154,111 +313,73 @@ pub fn wire_file_actions(
         });
     });
 
+    let export_busy = Rc::new(Cell::new(false));
     let wav_bit_depth = WavBitDepth::from_bits(export_wav_bits);
-    let tracks_export_wav = tracks.clone();
-    let window_export_wav = window.clone();
-    let player_export_wav = player.clone();
-    let rec_btn_wav = record_btn.clone();
-    export_wav_btn.connect_clicked(move |_| {
-        if rec_btn_wav.is_active() {
-            rec_btn_wav.set_active(false);
-        }
-        let Some(midi) = tracks_export_wav.roll.get_data_clone() else {
-            return;
-        };
-        let dialog = gtk::FileDialog::new();
-        dialog.set_title("Export Audio (WAV)");
-        dialog.set_initial_name(Some("output.wav"));
-        let window = window_export_wav.clone();
-        let p_cell = player_export_wav.clone();
-        dialog.save(Some(&window), None::<&gtk::gio::Cancellable>, move |res| {
-            if let Ok(file) = res
-                && let Some(mut path) = file.path()
-            {
-                if path.extension().is_none_or(|ext| ext != "wav") {
-                    path.set_extension("wav");
-                }
-                let mut p = p_cell.borrow_mut();
-                if let Some(player) = p.as_mut() {
-                    println!(
-                        "Rendering WAV audio offline ({} Hz, {})...",
-                        export_sample_rate,
-                        wav_bit_depth.label()
-                    );
-                    match player.render_offline_at_rate(&midi, export_sample_rate) {
-                        Ok((left, right, sample_rate)) => {
-                            if let Err(e) = export_wav_with_depth(
-                                &path,
-                                &left,
-                                &right,
-                                sample_rate,
-                                wav_bit_depth,
-                            ) {
-                                eprintln!("Failed to export WAV: {}", e);
-                            } else {
-                                println!(
-                                    "✅ Successfully exported WAV ({} Hz, {}): {}",
-                                    sample_rate,
-                                    wav_bit_depth.label(),
-                                    path.display()
-                                );
-                            }
-                        }
-                        Err(e) => eprintln!("Failed to render audio: {}", e),
-                    }
-                }
-            }
-        });
-    });
-
     let mp3_sample_rate = normalize_mp3_sample_rate(export_sample_rate);
-    let tracks_export_mp3 = tracks.clone();
-    let window_export_mp3 = window.clone();
-    let player_export_mp3 = player.clone();
-    let rec_btn_mp3 = record_btn.clone();
-    export_mp3_btn.connect_clicked(move |_| {
-        if rec_btn_mp3.is_active() {
-            rec_btn_mp3.set_active(false);
-        }
-        let Some(midi) = tracks_export_mp3.roll.get_data_clone() else {
-            return;
-        };
-        let dialog = gtk::FileDialog::new();
-        dialog.set_title("Export Audio (MP3)");
-        dialog.set_initial_name(Some("output.mp3"));
-        let window = window_export_mp3.clone();
-        let p_cell = player_export_mp3.clone();
-        dialog.save(Some(&window), None::<&gtk::gio::Cancellable>, move |res| {
-            if let Ok(file) = res
-                && let Some(mut path) = file.path()
-            {
-                if path.extension().is_none_or(|ext| ext != "mp3") {
-                    path.set_extension("mp3");
-                }
-                let mut p = p_cell.borrow_mut();
-                if let Some(player) = p.as_mut() {
-                    println!(
-                        "Rendering MP3 audio offline ({} Hz, 320 kbps)...",
-                        mp3_sample_rate
-                    );
-                    match player.render_offline_at_rate(&midi, mp3_sample_rate) {
-                        Ok((left, right, sample_rate)) => {
-                            if let Err(e) = export_mp3(&path, &left, &right, sample_rate) {
-                                eprintln!("Failed to export MP3: {}", e);
-                            } else {
-                                println!(
-                                    "✅ Successfully exported MP3 ({} Hz, 320 kbps): {}",
-                                    sample_rate,
-                                    path.display()
-                                );
-                            }
-                        }
-                        Err(e) => eprintln!("Failed to render audio: {}", e),
-                    }
-                }
+
+    let export_targets = [
+        (
+            export_wav_btn,
+            "Export Audio (WAV)",
+            "output.wav",
+            AudioExportFormat::Wav(wav_bit_depth),
+            export_sample_rate,
+        ),
+        (
+            export_mp3_btn,
+            "Export Audio (MP3)",
+            "output.mp3",
+            AudioExportFormat::Mp3,
+            mp3_sample_rate,
+        ),
+    ];
+
+    for (btn, dialog_title, default_name, format, rate) in export_targets {
+        let tracks_exp = tracks.clone();
+        let window_exp = window.clone();
+        let player_exp = player.clone();
+        let rec_btn_exp = record_btn.clone();
+        let export_busy_exp = export_busy.clone();
+        let wav_btn_exp = export_wav_btn.clone();
+        let mp3_btn_exp = export_mp3_btn.clone();
+        let open_btn_exp = open_btn.clone();
+        let status_exp = status_bar.clone();
+        btn.connect_clicked(move |_| {
+            if export_busy_exp.get() {
+                status_exp.set_text("[Export] Export already in progress");
+                return;
             }
+            if rec_btn_exp.is_active() {
+                rec_btn_exp.set_active(false);
+            }
+            let Some(midi) = tracks_exp.roll.get_data_clone() else {
+                return;
+            };
+            let dialog = gtk::FileDialog::new();
+            dialog.set_title(dialog_title);
+            dialog.set_initial_name(Some(default_name));
+            let window = window_exp.clone();
+            let p_cell = player_exp.clone();
+            let busy = export_busy_exp.clone();
+            let wav_b = wav_btn_exp.clone();
+            let mp3_b = mp3_btn_exp.clone();
+            let open_b = open_btn_exp.clone();
+            let status = status_exp.clone();
+            dialog.save(Some(&window), None::<&gtk::gio::Cancellable>, move |res| {
+                if let Ok(file) = res
+                    && let Some(mut path) = file.path()
+                {
+                    let ext = format.extension();
+                    if path.extension().is_none_or(|e| e != ext) {
+                        path.set_extension(ext);
+                    }
+                    start_background_audio_export(
+                        path, midi, format, rate, p_cell, busy, wav_b, mp3_b, open_b, status,
+                    );
+                }
+            });
         });
-    });
+    }
 }
 
 pub fn load_initial_project(

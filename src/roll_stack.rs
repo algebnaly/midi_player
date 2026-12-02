@@ -26,6 +26,7 @@ impl RollWidget {
 #[derive(Clone)]
 pub struct RollStack {
     pub stack: gtk::Stack,
+    shared_data: Rc<RefCell<Option<MidiData>>>,
     widgets: Rc<RefCell<Vec<RollWidget>>>,
     active_idx: Rc<Cell<usize>>,
 
@@ -41,6 +42,7 @@ impl RollStack {
     pub fn new() -> Self {
         Self {
             stack: gtk::Stack::new(),
+            shared_data: Rc::new(RefCell::new(None)),
             widgets: Rc::new(RefCell::new(Vec::new())),
             active_idx: Rc::new(Cell::new(0)),
             cb_status: Rc::new(RefCell::new(Vec::new())),
@@ -49,6 +51,24 @@ impl RollStack {
             cb_note_on: Rc::new(RefCell::new(Vec::new())),
             cb_note_off: Rc::new(RefCell::new(Vec::new())),
             cb_control_change: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+
+    pub fn with_midi<R>(&self, f: impl FnOnce(&MidiData) -> R) -> Option<R> {
+        self.shared_data.borrow().as_ref().map(f)
+    }
+
+    pub fn with_midi_mut<R>(&self, f: impl FnOnce(&mut MidiData) -> R) -> Option<R> {
+        self.shared_data.borrow_mut().as_mut().map(f)
+    }
+
+    pub fn redraw_active(&self) {
+        let widgets = self.widgets.borrow();
+        if let Some(w) = widgets.get(self.active_idx.get()) {
+            match w {
+                RollWidget::Melodic(mw) => mw.redraw(),
+                RollWidget::Drum(dw) => dw.redraw(),
+            }
         }
     }
 
@@ -62,30 +82,9 @@ impl RollStack {
     }
 
     fn create_widget(&self, track_idx: usize, is_drum: bool) -> RollWidget {
-        let widgets_clone = Rc::clone(&self.widgets);
         let cb_data_changed_ref = Rc::clone(&self.cb_data_changed);
 
         let on_data_changed = move || {
-            let maybe_midi = if let Some(active_w) = widgets_clone.borrow().get(track_idx) {
-                match active_w {
-                    RollWidget::Melodic(mw) => mw.get_data_clone(),
-                    RollWidget::Drum(dw) => dw.get_data_clone(),
-                }
-            } else {
-                None
-            };
-
-            if let Some(midi) = maybe_midi {
-                for (i, w) in widgets_clone.borrow().iter().enumerate() {
-                    if i != track_idx {
-                        match w {
-                            RollWidget::Melodic(mw) => mw.update_data(midi.clone()),
-                            RollWidget::Drum(dw) => dw.update_data(midi.clone()),
-                        }
-                    }
-                }
-            }
-
             for cb in cb_data_changed_ref.borrow().iter() {
                 cb();
             }
@@ -93,6 +92,7 @@ impl RollStack {
 
         if is_drum {
             let w = DrumRollWidget::new();
+            w.bind_shared_data(Rc::clone(&self.shared_data));
             w.set_active_track(track_idx);
             for cb in self.cb_status.borrow().iter() {
                 let cb_clone = cb.clone();
@@ -118,6 +118,7 @@ impl RollStack {
             RollWidget::Drum(w)
         } else {
             let w = PianoRollWidget::new();
+            w.bind_shared_data(Rc::clone(&self.shared_data));
             w.set_active_track(track_idx);
             for cb in self.cb_status.borrow().iter() {
                 let cb_clone = cb.clone();
@@ -145,10 +146,16 @@ impl RollStack {
     }
 
     pub fn set_data(&self, midi: MidiData) {
+        let track_modes: Vec<bool> = midi
+            .tracks
+            .iter()
+            .map(|t| matches!(t.mode, crate::midi::TrackMode::Drum(_)))
+            .collect();
+        *self.shared_data.borrow_mut() = Some(midi);
+
         let mut widgets = self.widgets.borrow_mut();
 
-        for i in 0..widgets.len().min(midi.tracks.len()) {
-            let is_drum = matches!(&midi.tracks[i].mode, crate::midi::TrackMode::Drum(_));
+        for (i, &is_drum) in track_modes.iter().enumerate().take(widgets.len()) {
             let current_is_drum = matches!(&widgets[i], RollWidget::Drum(_));
             if is_drum != current_is_drum {
                 self.stack.remove(widgets[i].widget());
@@ -159,33 +166,30 @@ impl RollStack {
             }
         }
 
-        while widgets.len() < midi.tracks.len() {
+        while widgets.len() < track_modes.len() {
             let track_idx = widgets.len();
-            let is_drum = matches!(
-                &midi.tracks[track_idx].mode,
-                crate::midi::TrackMode::Drum(_)
-            );
+            let is_drum = track_modes[track_idx];
             let new_widget = self.create_widget(track_idx, is_drum);
             let name = format!("track_{}", track_idx);
             self.stack.add_named(new_widget.widget(), Some(&name));
             widgets.push(new_widget);
         }
 
-        while widgets.len() > midi.tracks.len() {
+        while widgets.len() > track_modes.len() {
             if let Some(w) = widgets.pop() {
                 self.stack.remove(w.widget());
             }
         }
 
         for (i, w) in widgets.iter().enumerate() {
-            if i < midi.tracks.len() {
+            if i < track_modes.len() {
                 match w {
                     RollWidget::Melodic(mw) => {
-                        mw.set_midi(midi.clone());
+                        mw.reset_selection_and_redraw();
                         mw.set_active_track(i);
                     }
                     RollWidget::Drum(dw) => {
-                        dw.set_midi(midi.clone());
+                        dw.reset_selection_and_redraw();
                         dw.set_active_track(i);
                     }
                 }
@@ -360,12 +364,8 @@ impl RollStack {
             self.set_data(midi);
             return;
         }
-        for w in self.widgets.borrow().iter() {
-            match w {
-                RollWidget::Melodic(mw) => mw.update_data(midi.clone()),
-                RollWidget::Drum(dw) => dw.update_data(midi.clone()),
-            }
-        }
+        *self.shared_data.borrow_mut() = Some(midi);
+        self.redraw_active();
     }
 
     pub fn get_edit_mode(&self) -> EditMode {

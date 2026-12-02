@@ -20,8 +20,98 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use oxisynth::{SoundFont, Synth};
 use std::collections::HashMap;
 use std::fs::File;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// State needed on the GTK main thread after a background offline render finishes
+/// so real-time playback settings and CLAP sample rates are restored cleanly.
+pub struct OfflineRenderRestore {
+    live_rate: f64,
+    prev_playhead: f64,
+    prev_linear: bool,
+}
+
+/// Self-contained, `Send`-safe offline rendering job that can run on a worker
+/// thread without blocking the UI.
+pub struct OfflineRenderJob {
+    synths: Arc<Mutex<Vec<TrackSynth>>>,
+    midi: MidiData,
+    render_rate: f64,
+    total_frames: usize,
+    global_gain: Arc<AtomicU32>,
+    restore: OfflineRenderRestore,
+}
+
+impl OfflineRenderJob {
+    pub fn total_frames(&self) -> usize {
+        self.total_frames
+    }
+
+    pub fn run(
+        self,
+        progress_frames: Option<&AtomicUsize>,
+    ) -> (Vec<f32>, Vec<f32>, u32, OfflineRenderRestore) {
+        let mut offline_seq = crate::sequencer::CustomSequencer::new();
+        offline_seq.load(&self.midi);
+        offline_seq.linear_mode = true;
+
+        let mut full_left = Vec::with_capacity(self.total_frames);
+        let mut full_right = Vec::with_capacity(self.total_frames);
+
+        // Keep chunk_size <= 512 so SFZ (`samples_per_block = 512`) and CLAP
+        // (`max_likely_buffer_size = 1024`) stay within negotiated limits.
+        let chunk_size = 512;
+        let mut buf_l = vec![0.0f32; chunk_size];
+        let mut buf_r = vec![0.0f32; chunk_size];
+        let empty_live_notes = std::collections::HashMap::new();
+
+        let mut synths = self.synths.lock().unwrap();
+        let mut frames_done = 0;
+        while frames_done < self.total_frames {
+            let to_render = chunk_size.min(self.total_frames - frames_done);
+            let chunk_l = &mut buf_l[..to_render];
+            let chunk_r = &mut buf_r[..to_render];
+            chunk_l.fill(0.0);
+            chunk_r.fill(0.0);
+
+            offline_seq.render_block(
+                &mut synths,
+                &empty_live_notes,
+                chunk_l,
+                chunk_r,
+                self.render_rate,
+            );
+
+            full_left.extend_from_slice(chunk_l);
+            full_right.extend_from_slice(chunk_r);
+            frames_done += to_render;
+            if let Some(counter) = progress_frames {
+                counter.store(frames_done, Ordering::Relaxed);
+            }
+        }
+        drop(synths);
+
+        let global_gain = f32::from_bits(self.global_gain.load(Ordering::Relaxed));
+        for (l, r) in full_left.iter_mut().zip(full_right.iter_mut()) {
+            *l *= global_gain;
+            *r *= global_gain;
+        }
+
+        let peak = full_left
+            .iter()
+            .chain(full_right.iter())
+            .fold(0.0f32, |m, &x| m.max(x.abs()));
+        if peak > 1.0 {
+            let scale = 0.99 / peak;
+            for (l, r) in full_left.iter_mut().zip(full_right.iter_mut()) {
+                *l *= scale;
+                *r *= scale;
+            }
+        }
+
+        (full_left, full_right, self.render_rate as u32, self.restore)
+    }
+}
 
 /// Top-level playback controller.
 ///
@@ -617,6 +707,20 @@ impl Player {
         data: &crate::midi::MidiData,
         target_sample_rate: u32,
     ) -> anyhow::Result<(Vec<f32>, Vec<f32>, u32)> {
+        let job = self.prepare_offline_render(data, target_sample_rate)?;
+        let (left, right, rate, restore) = job.run(None);
+        self.finish_offline_render(restore);
+        Ok((left, right, rate))
+    }
+
+    /// Prepare a `Send`-safe [`OfflineRenderJob`] on the main thread (configuring
+    /// sample rates and clearing live voices/tails) so heavy synthesis can execute
+    /// on a background worker thread.
+    pub fn prepare_offline_render(
+        &mut self,
+        data: &crate::midi::MidiData,
+        target_sample_rate: u32,
+    ) -> anyhow::Result<OfflineRenderJob> {
         self.pause();
 
         let mut midi = data.clone();
@@ -651,79 +755,40 @@ impl Player {
             synth.set_tempo(bpm);
         }
 
-        let mut offline_seq = crate::sequencer::CustomSequencer::new();
-        offline_seq.load(&midi);
-        let song_duration = offline_seq.loop_end_time;
-        // Disable loop so offline render progresses linearly to completion
-        offline_seq.linear_mode = true;
-
+        let song_duration = crate::sequencer::CustomSequencer::compute_loop_end(&midi);
         let tail_seconds = 1.5;
-        let total_seconds = song_duration + tail_seconds;
-        let total_frames = (total_seconds * render_rate).ceil() as usize;
+        let total_frames = ((song_duration + tail_seconds) * render_rate).ceil() as usize;
 
-        let mut full_left = Vec::with_capacity(total_frames);
-        let mut full_right = Vec::with_capacity(total_frames);
+        Ok(OfflineRenderJob {
+            synths: Arc::clone(&self.synths),
+            midi,
+            render_rate,
+            total_frames,
+            global_gain: Arc::clone(&self.global_gain),
+            restore: OfflineRenderRestore {
+                live_rate,
+                prev_playhead,
+                prev_linear,
+            },
+        })
+    }
 
-        // Keep chunk_size <= 512 so SFZ (`samples_per_block = 512`) and CLAP
-        // (`max_likely_buffer_size = 1024`) stay within negotiated limits.
-        let chunk_size = 512;
-        let mut buf_l = vec![0.0f32; chunk_size];
-        let mut buf_r = vec![0.0f32; chunk_size];
-        let empty_live_notes = std::collections::HashMap::new();
+    /// Restore real-time DSP settings, sample rates, and sequencer state on the
+    /// main thread after [`OfflineRenderJob::run`] completes.
+    pub fn finish_offline_render(&mut self, restore: OfflineRenderRestore) {
+        let mut seq = self.sequencer.lock().unwrap();
+        let mut synths = self.synths.lock().unwrap();
 
-        let mut frames_done = 0;
-        while frames_done < total_frames {
-            let to_render = chunk_size.min(total_frames - frames_done);
-            let chunk_l = &mut buf_l[..to_render];
-            let chunk_r = &mut buf_r[..to_render];
-            chunk_l.fill(0.0);
-            chunk_r.fill(0.0);
-
-            offline_seq.render_block(
-                &mut synths,
-                &empty_live_notes,
-                chunk_l,
-                chunk_r,
-                render_rate,
-            );
-
-            full_left.extend_from_slice(chunk_l);
-            full_right.extend_from_slice(chunk_r);
-            frames_done += to_render;
-        }
-
-        let global_gain = f32::from_bits(self.global_gain.load(Ordering::Relaxed));
-        for (l, r) in full_left.iter_mut().zip(full_right.iter_mut()) {
-            *l *= global_gain;
-            *r *= global_gain;
-        }
-
-        let peak = full_left
-            .iter()
-            .chain(full_right.iter())
-            .fold(0.0f32, |m, &x| m.max(x.abs()));
-        if peak > 1.0 {
-            let scale = 0.99 / peak;
-            for (l, r) in full_left.iter_mut().zip(full_right.iter_mut()) {
-                *l *= scale;
-                *r *= scale;
-            }
-        }
-
-        // Restore live sample rate / real-time DSP settings and clear any tail
-        // left over from the end of offline rendering.
         for (idx, synth) in synths.iter_mut().enumerate() {
             let gui_handle = self.clap_gui_handles.get_mut(idx).and_then(|h| h.as_mut());
-            synth.configure_render_quality(gui_handle, live_rate, false);
+            synth.configure_render_quality(gui_handle, restore.live_rate, false);
             synth.reset_for_offline_render();
         }
         if let Some(current) = self.current_midi.lock().unwrap().as_ref() {
             seq.load(current);
-            seq.linear_mode = prev_linear;
-            seq.playhead_time = prev_playhead;
+            seq.linear_mode = restore.prev_linear;
+            seq.playhead_time = restore.prev_playhead;
         }
-
-        Ok((full_left, full_right, render_rate as u32))
     }
 
     // ------------------------------------------------------------------

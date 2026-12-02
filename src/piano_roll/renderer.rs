@@ -3,6 +3,7 @@
 use super::types::Theme;
 use super::viewport::Viewport;
 use crate::midi::{MidiData, TrackMode};
+use crate::roll::cache::RollRenderCache;
 use gtk::graphene;
 use gtk::prelude::*;
 use gtk4 as gtk;
@@ -35,6 +36,7 @@ pub fn render_notes(
     snapshot: &gtk::Snapshot,
     vp: &Viewport,
     midi: &MidiData,
+    cache: &mut RollRenderCache,
     active_track: usize,
     selected_notes: &HashSet<usize>,
     theme: &Theme,
@@ -43,6 +45,11 @@ pub fn render_notes(
     let width = vp.width as f32;
     let height = vp.height as f32;
     let tps = Viewport::ticks_per_sec(midi.ticks_per_beat, midi.get_bpm());
+    let (tick_start, tick_end) = vp.visible_tick_range(tps);
+    let pad_ticks =
+        ((crate::roll::types::MIN_NOTE_WIDTH_PX / vp.zoom_x.max(1.0)) * tps).ceil() as u64 + 1;
+    let vis_start = tick_start.saturating_sub(pad_ticks);
+    let vis_end = tick_end.saturating_add(pad_ticks);
 
     for pass_active in [false, true] {
         for (t_idx, track) in midi.tracks.iter().enumerate() {
@@ -53,7 +60,8 @@ pub fn render_notes(
             if is_active != pass_active {
                 continue;
             }
-            for (n_idx, note) in track.notes.iter().enumerate() {
+            cache.for_each_visible_note(midi, t_idx, vis_start, vis_end, |n_idx| {
+                let note = &track.notes[n_idx];
                 let (x, y, w, h) = vp.note_rect(note, tps);
                 let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
 
@@ -90,7 +98,7 @@ pub fn render_notes(
                     snapshot.append_color(bc, &graphene::Rect::new(x, y, 1.0, h));
                     snapshot.append_color(bc, &graphene::Rect::new(x + w - 1.0, y, 1.0, h));
                 }
-            }
+            });
         }
     }
 }
@@ -100,6 +108,7 @@ pub fn render_pedal_lane(
     snapshot: &gtk::Snapshot,
     vp: &Viewport,
     midi: &MidiData,
+    cache: &mut RollRenderCache,
     active_track: usize,
     drag_state: &crate::roll::types::DragState,
     theme: &Theme,
@@ -126,12 +135,15 @@ pub fn render_pedal_lane(
         return;
     }
 
-    let track = &midi.tracks[active_track];
-    let intervals = track.pedal_intervals();
+    let (tick_start, tick_end) = vp.visible_tick_range(tps);
+    let pad_ticks =
+        ((crate::roll::types::MIN_NOTE_WIDTH_PX / vp.zoom_x.max(1.0)) * tps).ceil() as u64 + 1;
+    let vis_start = tick_start.saturating_sub(pad_ticks);
+    let vis_end = tick_end.saturating_add(pad_ticks);
     let bar_y = lane_y + 3.0;
     let bar_h = lane_h - 6.0;
 
-    for interval in &intervals {
+    cache.for_each_visible_pedal(midi, active_track, vis_start, vis_end, |interval| {
         let x0 = vp.tick_to_x(interval.start_tick, tps) as f32;
         let x1 = vp.tick_to_x(interval.end_tick, tps) as f32;
         let w = (x1 - x0).max(crate::roll::types::MIN_NOTE_WIDTH_PX as f32);
@@ -158,7 +170,7 @@ pub fn render_pedal_lane(
                 &graphene::Rect::new(x0 + w - 1.0, bar_y, 1.0, bar_h),
             );
         }
-    }
+    });
 
     // If currently dragging to draw/resize/move pedal, render ghost
     if let Some(orig) = drag_state.orig_pedal {

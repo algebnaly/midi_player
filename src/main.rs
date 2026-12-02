@@ -19,6 +19,7 @@
 
 mod app_cache;
 mod audio_engine;
+mod autosave;
 mod clap_audio;
 mod clap_host;
 mod config;

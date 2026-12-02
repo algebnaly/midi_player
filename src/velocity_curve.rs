@@ -17,7 +17,7 @@ impl VelocityPoint {
 }
 
 pub fn default_velocity_points() -> Vec<VelocityPoint> {
-    soft_velocity_points()
+    linear_velocity_points()
 }
 
 /// Standard 1:1 linear response.
@@ -56,6 +56,14 @@ pub fn s_curve_velocity_points() -> Vec<VelocityPoint> {
         VelocityPoint::new(0.25, 0.12),
         VelocityPoint::new(0.75, 0.88),
         VelocityPoint::new(1.0, 1.0),
+    ]
+}
+
+/// Affine 64–127 preset: maps non-zero velocities linearly into [80, 100].
+pub fn range_64_127_velocity_points() -> Vec<VelocityPoint> {
+    vec![
+        VelocityPoint::new(0.0, 64.0 / 127.0),
+        VelocityPoint::new(1.0, 100.0 / 127.0),
     ]
 }
 
@@ -127,9 +135,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linear_curve_is_identity() {
+    fn default_curve_is_linear() {
         let curve = VelocityCurve::default();
-        curve.set_points(&linear_velocity_points());
         for velocity in 0..=127 {
             assert_eq!(curve.map(velocity), velocity);
         }
