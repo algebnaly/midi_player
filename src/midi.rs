@@ -72,8 +72,12 @@ pub enum SynthSource {
         #[serde(default)]
         preset: u8,
     },
-    ClapPlugin { path: String },
-    Sfz { path: String },
+    ClapPlugin {
+        path: String,
+    },
+    Sfz {
+        path: String,
+    },
 }
 
 impl Default for SynthSource {
@@ -263,6 +267,77 @@ impl MidiData {
         true
     }
 
+    pub fn tick_to_seconds(&self, target_tick: u64) -> f64 {
+        let mut tempo_changes = self.tempo_map.clone();
+        tempo_changes.sort_by_key(|&(t, _)| t);
+        Self::tick_to_seconds_sorted(self.ticks_per_beat, &tempo_changes, target_tick)
+    }
+
+    pub fn seconds_to_tick(&self, target_seconds: f64) -> f64 {
+        if target_seconds <= 0.0 || self.ticks_per_beat == 0 {
+            return 0.0;
+        }
+        let mut tempo_changes = self.tempo_map.clone();
+        tempo_changes.sort_by_key(|&(t, _)| t);
+
+        let mut elapsed_sec = 0.0;
+        let mut current_tick = 0u64;
+        let mut current_tempo = 500_000u32; // default 120 BPM
+
+        for &(tempo_tick, tempo_val) in &tempo_changes {
+            if tempo_tick > current_tick {
+                let dt_ticks = (tempo_tick - current_tick) as f64;
+                let sec_per_tick =
+                    (current_tempo as f64 / 1_000_000.0) / self.ticks_per_beat as f64;
+                let seg_sec = dt_ticks * sec_per_tick;
+                if elapsed_sec + seg_sec >= target_seconds {
+                    let rem_sec = target_seconds - elapsed_sec;
+                    return current_tick as f64 + rem_sec / sec_per_tick;
+                }
+                elapsed_sec += seg_sec;
+                current_tick = tempo_tick;
+            }
+            current_tempo = tempo_val;
+        }
+
+        let sec_per_tick = (current_tempo as f64 / 1_000_000.0) / self.ticks_per_beat as f64;
+        if sec_per_tick > 0.0 {
+            current_tick as f64 + (target_seconds - elapsed_sec) / sec_per_tick
+        } else {
+            current_tick as f64
+        }
+    }
+
+    fn tick_to_seconds_sorted(
+        ticks_per_beat: u16,
+        tempo_changes: &[(u64, u32)],
+        target_tick: u64,
+    ) -> f64 {
+        let mut time_sec = 0.0;
+        let mut current_tick = 0;
+        let mut current_tempo = 500_000; // default 120 BPM
+
+        for &(tempo_tick, tempo_val) in tempo_changes {
+            if tempo_tick > target_tick {
+                break;
+            }
+            let dt = tempo_tick - current_tick;
+            let bps = current_tempo as f64 / 1_000_000.0;
+            let sec_per_tick = bps / ticks_per_beat as f64;
+            time_sec += dt as f64 * sec_per_tick;
+
+            current_tick = tempo_tick;
+            current_tempo = tempo_val;
+        }
+
+        let dt = target_tick - current_tick;
+        let bps = current_tempo as f64 / 1_000_000.0;
+        let sec_per_tick = bps / ticks_per_beat as f64;
+        time_sec += dt as f64 * sec_per_tick;
+
+        time_sec
+    }
+
     pub fn compile_events(&self) -> Vec<TimedEvent> {
         let mut events = Vec::new();
 
@@ -271,29 +346,7 @@ impl MidiData {
         tempo_changes.sort_by_key(|&(t, _)| t);
 
         let tick_to_seconds = |target_tick: u64| -> f64 {
-            let mut time_sec = 0.0;
-            let mut current_tick = 0;
-            let mut current_tempo = 500_000; // default 120 BPM
-
-            for &(tempo_tick, tempo_val) in &tempo_changes {
-                if tempo_tick > target_tick {
-                    break;
-                }
-                let dt = tempo_tick - current_tick;
-                let bps = current_tempo as f64 / 1_000_000.0;
-                let sec_per_tick = bps / self.ticks_per_beat as f64;
-                time_sec += dt as f64 * sec_per_tick;
-
-                current_tick = tempo_tick;
-                current_tempo = tempo_val;
-            }
-
-            let dt = target_tick - current_tick;
-            let bps = current_tempo as f64 / 1_000_000.0;
-            let sec_per_tick = bps / self.ticks_per_beat as f64;
-            time_sec += dt as f64 * sec_per_tick;
-
-            time_sec
+            Self::tick_to_seconds_sorted(self.ticks_per_beat, &tempo_changes, target_tick)
         };
 
         let has_solo = self.tracks.iter().any(|track| track.mixer.solo);
@@ -1050,5 +1103,22 @@ mod tests {
             }
         ));
         assert!(matches!(at_480[3], MidiEventType::NoteOn { pitch: 64, .. }));
+    }
+
+    #[test]
+    fn seconds_to_tick_roundtrips_with_multi_tempo_map() {
+        let mut midi = MidiData::new_empty(&["Piano".into()]);
+        midi.ticks_per_beat = 480;
+        // 0..960 at 120 BPM (500_000 us/beat -> 1.0s total), then 240 BPM (250_000 us/beat)
+        midi.tempo_map = vec![(0, 500_000), (960, 250_000)];
+
+        for &tick in &[0u64, 240, 480, 960, 1200, 1920] {
+            let secs = midi.tick_to_seconds(tick);
+            let recovered = midi.seconds_to_tick(secs);
+            assert!(
+                (recovered - tick as f64).abs() < 1e-6,
+                "tick {tick} -> {secs}s -> {recovered}"
+            );
+        }
     }
 }

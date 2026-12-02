@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::app_cache::{CachedMidiInput, clear_midi_input, load_midi_input, save_midi_input};
 use crate::midi_input::{MidiInputManager, MidiInputPortInfo, MidiUiEvent};
+use crate::recorder::MidiRecorder;
 use crate::roll_stack::RollStack;
 
 use super::helpers::cached_midi_port_position;
@@ -18,6 +19,7 @@ pub fn wire_midi_input(
     midi_refresh_btn: &gtk::Button,
     midi_manager: Rc<RefCell<Option<MidiInputManager>>>,
     midi_ui_rx: Option<crossbeam_channel::Receiver<MidiUiEvent>>,
+    recorder: Rc<RefCell<MidiRecorder>>,
     piano_roll: &RollStack,
     status_bar: &gtk::Label,
 ) -> Rc<RefCell<Vec<MidiInputPortInfo>>> {
@@ -34,7 +36,9 @@ pub fn wire_midi_input(
 
     if let Some(midi_ui_rx) = midi_ui_rx {
         let pr_midi_visual = piano_roll.clone();
+        let recorder_visual = recorder;
         glib::timeout_add_local(Duration::from_millis(8), move || {
+            let is_recording = recorder_visual.borrow().is_recording();
             for event in midi_ui_rx.try_iter() {
                 if event.is_control_change {
                     if event.controller == 64 {
@@ -43,6 +47,9 @@ pub fn wire_midi_input(
                     continue;
                 }
                 pr_midi_visual.set_external_note_active(event.channel, event.pitch, event.active);
+                if is_recording {
+                    continue;
+                }
                 if event.active {
                     pr_midi_visual.put_midi_note_on(
                         event.channel,

@@ -8,6 +8,13 @@ pub fn apply_stylesheet() {
         ".status-bar { font-family: monospace; font-size: 14px; font-weight: bold; \
          padding: 6px 10px; background: #1a1a1a; color: #eee; \
          min-height: 22px; } \
+         .record-btn label { color: #e05646; font-weight: 700; } \
+         .record-btn:checked { background-color: #d63031; background-image: none; \
+         border-color: #a92324; color: #ffffff; } \
+         .record-btn:checked label { color: #ffffff; font-weight: 700; } \
+         .metronome-btn:checked { background-color: #21699b; background-image: none; \
+         border-color: #15547f; color: #ffffff; } \
+         .metronome-btn:checked label { color: #ffffff; font-weight: 700; } \
          .floating-panel { padding: 12px; color: #eeeeee; \
          background: rgba(26, 26, 26, 0.95); border: 1px solid #3a3a3a; \
          border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); } \

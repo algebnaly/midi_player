@@ -40,6 +40,10 @@ src/
 - **Physical MIDI Keyboard** – select an ALSA, CoreMIDI, or WinMM input device
   and play the currently selected SoundFont or CLAP track with velocity and
   MIDI-channel preservation.
+- **Real-Time MIDI Recording** – overdub live notes and sustain-pedal (CC 64)
+  events from a physical MIDI input device onto the armed (`R`) or active track
+  with linear playhead progression, optional sample-accurate metronome
+  (`⏱ Click`), and optional 32nd-note grid auto-quantization (`⊞ Quantize`).
 - **Put Mode** – press `P`, drag the playhead freely, then use a physical MIDI
   keyboard to place notes on the current track. Inserted starts align to the
   quarter-note grid; physical key-hold durations are quantized to binary note
@@ -123,7 +127,8 @@ building from source (for example `libasound2-dev` on Debian/Ubuntu).
 
 | Key     | Action            |
 |---------|-------------------|
-| `Space` | Play / Pause      |
+| `Space` | Play / Pause (or stop active recording) |
+| `R`     | Start / Stop MIDI recording |
 | `P`     | Enter Put mode    |
 | `L`     | Toggle Put length quantization |
 | `Esc`   | Return to Normal  |

@@ -245,7 +245,13 @@ fn build_composition() -> Composition {
     let mut comp = Composition::new();
 
     // ── Guitar fingerpicking patterns helper
-    let guitar_fingerpick = |comp: &mut Composition, bar_idx: u64, root: u8, fifth: u8, mid: u8, high: u8, vel_base: u8| {
+    let guitar_fingerpick = |comp: &mut Composition,
+                             bar_idx: u64,
+                             root: u8,
+                             fifth: u8,
+                             mid: u8,
+                             high: u8,
+                             vel_base: u8| {
         let b = bar_idx * BAR;
         // Beat 1: Root thumb + High note
         comp.add_guitar(root, vel_base + 8, b, HALF_BEAT + 60);
@@ -254,7 +260,12 @@ fn build_composition() -> Composition {
         comp.add_guitar(mid, vel_base - 6, b + HALF_BEAT, HALF_BEAT);
         // Beat 2: high string + root octave/fifth
         comp.add_guitar(fifth, vel_base - 2, b + BEAT, HALF_BEAT);
-        comp.add_guitar(high, vel_base + 2, b + BEAT + QUARTER_BEAT, QUARTER_BEAT + 40);
+        comp.add_guitar(
+            high,
+            vel_base + 2,
+            b + BEAT + QUARTER_BEAT,
+            QUARTER_BEAT + 40,
+        );
         // Beat 2.5: mid string
         comp.add_guitar(mid, vel_base - 5, b + BEAT + HALF_BEAT, HALF_BEAT);
 
@@ -265,35 +276,42 @@ fn build_composition() -> Composition {
         comp.add_guitar(mid, vel_base - 4, b + 2 * BEAT + HALF_BEAT, HALF_BEAT);
         // Beat 4: root / high interplay
         comp.add_guitar(high, vel_base + 4, b + 3 * BEAT, QUARTER_BEAT + 40);
-        comp.add_guitar(mid, vel_base - 6, b + 3 * BEAT + QUARTER_BEAT, QUARTER_BEAT + 40);
+        comp.add_guitar(
+            mid,
+            vel_base - 6,
+            b + 3 * BEAT + QUARTER_BEAT,
+            QUARTER_BEAT + 40,
+        );
         comp.add_guitar(fifth, vel_base - 4, b + 3 * BEAT + HALF_BEAT, HALF_BEAT);
     };
 
     // ── Pizzicato bouncy accompaniment pattern helper
-    let pizz_groove = |comp: &mut Composition, bar_idx: u64, p1: u8, p2: u8, p3: u8, p4: u8, vel: u8| {
-        let b = bar_idx * BAR;
-        let staccato = 120; // Crisp staccato duration
-        // Bouncy syncopation: Beat 1, 2, 2.5, 3.5, 4
-        comp.add_pizz(p1, vel + 5, b, staccato);
-        comp.add_pizz(p2, vel - 4, b + BEAT, staccato);
-        comp.add_pizz(p3, vel + 2, b + BEAT + HALF_BEAT, staccato);
-        comp.add_pizz(p4, vel + 6, b + 2 * BEAT + HALF_BEAT, staccato);
-        comp.add_pizz(p2, vel - 2, b + 3 * BEAT, staccato);
-    };
+    let pizz_groove =
+        |comp: &mut Composition, bar_idx: u64, p1: u8, p2: u8, p3: u8, p4: u8, vel: u8| {
+            let b = bar_idx * BAR;
+            let staccato = 120; // Crisp staccato duration
+            // Bouncy syncopation: Beat 1, 2, 2.5, 3.5, 4
+            comp.add_pizz(p1, vel + 5, b, staccato);
+            comp.add_pizz(p2, vel - 4, b + BEAT, staccato);
+            comp.add_pizz(p3, vel + 2, b + BEAT + HALF_BEAT, staccato);
+            comp.add_pizz(p4, vel + 6, b + 2 * BEAT + HALF_BEAT, staccato);
+            comp.add_pizz(p2, vel - 2, b + 3 * BEAT, staccato);
+        };
 
     // ── Bass pulse pattern helper
-    let bass_pulse = |comp: &mut Composition, bar_idx: u64, root: u8, fifth: u8, walk: Option<u8>, vel: u8| {
-        let b = bar_idx * BAR;
-        let note_len = BEAT + HALF_BEAT;
-        // Beat 1: Root
-        comp.add_bass(root, vel + 6, b, note_len);
-        // Beat 3: Fifth
-        comp.add_bass(fifth, vel, b + 2 * BEAT, note_len);
-        // Optional walk note on Beat 4.5
-        if let Some(w) = walk {
-            comp.add_bass(w, vel - 4, b + 3 * BEAT + HALF_BEAT, HALF_BEAT);
-        }
-    };
+    let bass_pulse =
+        |comp: &mut Composition, bar_idx: u64, root: u8, fifth: u8, walk: Option<u8>, vel: u8| {
+            let b = bar_idx * BAR;
+            let note_len = BEAT + HALF_BEAT;
+            // Beat 1: Root
+            comp.add_bass(root, vel + 6, b, note_len);
+            // Beat 3: Fifth
+            comp.add_bass(fifth, vel, b + 2 * BEAT, note_len);
+            // Optional walk note on Beat 4.5
+            if let Some(w) = walk {
+                comp.add_bass(w, vel - 4, b + 3 * BEAT + HALF_BEAT, HALF_BEAT);
+            }
+        };
 
     // =========================================================================
     // PART 1: INTRO (Bars 0 - 3) [Bars 1-4 in 1-based indexing]
@@ -343,7 +361,12 @@ fn build_composition() -> Composition {
         comp.add_piano(D6, 84, b + 2 * BEAT, QUARTER_BEAT);
         comp.add_piano(B5, 80, b + 2 * BEAT + QUARTER_BEAT, QUARTER_BEAT);
         comp.add_piano(A5, 78, b + 2 * BEAT + HALF_BEAT, QUARTER_BEAT);
-        comp.add_piano(G5, 86, b + 2 * BEAT + HALF_BEAT + QUARTER_BEAT, QUARTER_BEAT);
+        comp.add_piano(
+            G5,
+            86,
+            b + 2 * BEAT + HALF_BEAT + QUARTER_BEAT,
+            QUARTER_BEAT,
+        );
         comp.add_piano(E5, 80, b + 3 * BEAT, QUARTER_BEAT);
         comp.add_piano(FS5, 84, b + 3 * BEAT + QUARTER_BEAT, QUARTER_BEAT);
         comp.add_piano(A5, 88, b + 3 * BEAT + HALF_BEAT, HALF_BEAT);
@@ -519,14 +542,14 @@ fn build_composition() -> Composition {
     // Guitar takes active arpeggiated figures; Cello rises to lyrical tenor lead;
     // Pizzicato plays call-and-response echoes behind piano phrases.
     let chords_a_prime = [
-        (G2, D3, B3, G4, G2, D2, Some(FS2)), // 12
+        (G2, D3, B3, G4, G2, D2, Some(FS2)),   // 12
         (FS2, D3, A3, FS4, FS2, D2, Some(E2)), // 13
-        (E2, B2, G3, E4, E2, B2, Some(D2)), // 14
-        (C2, G2, E3, D4, C2, G2, Some(B1)), // 15
-        (A2, E3, C4, A4, A2, E2, Some(B1)), // 16 (Am7)
-        (B2, FS3, D4, B4, B2, FS2, Some(C2)), // 17 (Bm7)
-        (C2, G2, E3, C4, C2, G2, Some(CS2)), // 18 (Cmaj7)
-        (D2, A2, FS3, D4, D2, A2, Some(FS2)), // 19 (D7)
+        (E2, B2, G3, E4, E2, B2, Some(D2)),    // 14
+        (C2, G2, E3, D4, C2, G2, Some(B1)),    // 15
+        (A2, E3, C4, A4, A2, E2, Some(B1)),    // 16 (Am7)
+        (B2, FS3, D4, B4, B2, FS2, Some(C2)),  // 17 (Bm7)
+        (C2, G2, E3, C4, C2, G2, Some(CS2)),   // 18 (Cmaj7)
+        (D2, A2, FS3, D4, D2, A2, Some(FS2)),  // 19 (D7)
     ];
 
     for (i, &(gr, gf, gm, gh, br, bf, bw)) in chords_a_prime.iter().enumerate() {
@@ -667,14 +690,14 @@ fn build_composition() -> Composition {
     // Cello soars with the primary vocal theme; Pizzicato plays soft clockwork ticking;
     // Piano plays high, bell-like twinkling arpeggios.
     let chords_b = [
-        (E2, B2, G3, E4, E2, B2, Some(D2)), // 20: Em
-        (D2, A2, FS3, D4, D2, A2, Some(C2)), // 21: Bm/D
-        (C2, G2, E3, C4, C2, G2, Some(B1)), // 22: Cmaj7
-        (B1, FS2, D3, B3, B1, FS2, Some(A1)), // 23: G/B
-        (A1, E2, C3, A3, A1, E2, Some(B1)), // 24: Am7
+        (E2, B2, G3, E4, E2, B2, Some(D2)),     // 20: Em
+        (D2, A2, FS3, D4, D2, A2, Some(C2)),    // 21: Bm/D
+        (C2, G2, E3, C4, C2, G2, Some(B1)),     // 22: Cmaj7
+        (B1, FS2, D3, B3, B1, FS2, Some(A1)),   // 23: G/B
+        (A1, E2, C3, A3, A1, E2, Some(B1)),     // 24: Am7
         (DS2, B2, FS3, DS4, DS2, B2, Some(E2)), // 25: B7/D# (Chromatic lift!)
-        (E2, B2, G3, E4, E2, B2, Some(D2)), // 26: Em -> Em/D
-        (C2, G2, E3, D4, C2, D2, Some(FS2)), // 27: Cmaj7 -> D7sus4 (Crescendo!)
+        (E2, B2, G3, E4, E2, B2, Some(D2)),     // 26: Em -> Em/D
+        (C2, G2, E3, D4, C2, D2, Some(FS2)),    // 27: Cmaj7 -> D7sus4 (Crescendo!)
     ];
 
     for (i, &(gr, gf, gm, gh, br, bf, bw)) in chords_b.iter().enumerate() {
@@ -804,14 +827,14 @@ fn build_composition() -> Composition {
     // Guitar strums richly with wide stereo fullness.
 
     let chords_climax = [
-        (G2, D3, B3, G4, G2, D2, Some(FS2)), // 28
+        (G2, D3, B3, G4, G2, D2, Some(FS2)),   // 28
         (FS2, D3, A3, FS4, FS2, D2, Some(E2)), // 29
-        (E2, B2, G3, E4, E2, B2, Some(D2)), // 30
-        (C2, G2, E3, D4, C2, G2, Some(B1)), // 31
-        (B1, FS2, D3, G3, B1, FS2, Some(A1)), // 32 (G/B)
-        (C2, G2, E3, C4, C2, G2, Some(D2)), // 33 (C)
-        (A1, E2, C3, A3, A1, E2, Some(FS2)), // 34 (Am7 -> D7)
-        (G2, D3, B3, G4, G2, D2, None), // 35 (G cadence)
+        (E2, B2, G3, E4, E2, B2, Some(D2)),    // 30
+        (C2, G2, E3, D4, C2, G2, Some(B1)),    // 31
+        (B1, FS2, D3, G3, B1, FS2, Some(A1)),  // 32 (G/B)
+        (C2, G2, E3, C4, C2, G2, Some(D2)),    // 33 (C)
+        (A1, E2, C3, A3, A1, E2, Some(FS2)),   // 34 (Am7 -> D7)
+        (G2, D3, B3, G4, G2, D2, None),        // 35 (G cadence)
     ];
 
     for (i, &(gr, gf, gm, gh, br, bf, bw)) in chords_climax.iter().enumerate() {
@@ -839,21 +862,76 @@ fn build_composition() -> Composition {
     // Piano Climax in Octaves (Bars 28 - 35)
     let piano_melody_climax = [
         // Bar 28 (G):
-        vec![(B4, B5, 96, 0, HALF_BEAT), (D5, D6, 94, HALF_BEAT, HALF_BEAT), (G5, G6, 105, BEAT, BEAT), (FS5, FS6, 96, 2 * BEAT, HALF_BEAT), (E5, E6, 98, 2 * BEAT + HALF_BEAT, HALF_BEAT), (D5, D6, 100, 3 * BEAT, BEAT)],
+        vec![
+            (B4, B5, 96, 0, HALF_BEAT),
+            (D5, D6, 94, HALF_BEAT, HALF_BEAT),
+            (G5, G6, 105, BEAT, BEAT),
+            (FS5, FS6, 96, 2 * BEAT, HALF_BEAT),
+            (E5, E6, 98, 2 * BEAT + HALF_BEAT, HALF_BEAT),
+            (D5, D6, 100, 3 * BEAT, BEAT),
+        ],
         // Bar 29 (D/F#):
-        vec![(A4, A5, 94, 0, HALF_BEAT), (D5, D6, 96, HALF_BEAT, HALF_BEAT), (FS5, FS6, 102, BEAT, BEAT), (E5, E6, 95, 2 * BEAT, HALF_BEAT), (D5, D6, 96, 2 * BEAT + HALF_BEAT, HALF_BEAT), (B4, B5, 98, 3 * BEAT, BEAT)],
+        vec![
+            (A4, A5, 94, 0, HALF_BEAT),
+            (D5, D6, 96, HALF_BEAT, HALF_BEAT),
+            (FS5, FS6, 102, BEAT, BEAT),
+            (E5, E6, 95, 2 * BEAT, HALF_BEAT),
+            (D5, D6, 96, 2 * BEAT + HALF_BEAT, HALF_BEAT),
+            (B4, B5, 98, 3 * BEAT, BEAT),
+        ],
         // Bar 30 (Em7):
-        vec![(G4, G5, 92, 0, QUARTER_BEAT), (B4, B5, 94, QUARTER_BEAT, QUARTER_BEAT), (E5, E6, 100, HALF_BEAT, HALF_BEAT), (D5, D6, 96, BEAT, HALF_BEAT), (B4, B5, 94, BEAT + HALF_BEAT, HALF_BEAT), (A4, A5, 95, 2 * BEAT, HALF_BEAT), (G4, G5, 96, 2 * BEAT + HALF_BEAT, BEAT + HALF_BEAT)],
+        vec![
+            (G4, G5, 92, 0, QUARTER_BEAT),
+            (B4, B5, 94, QUARTER_BEAT, QUARTER_BEAT),
+            (E5, E6, 100, HALF_BEAT, HALF_BEAT),
+            (D5, D6, 96, BEAT, HALF_BEAT),
+            (B4, B5, 94, BEAT + HALF_BEAT, HALF_BEAT),
+            (A4, A5, 95, 2 * BEAT, HALF_BEAT),
+            (G4, G5, 96, 2 * BEAT + HALF_BEAT, BEAT + HALF_BEAT),
+        ],
         // Bar 31 (Cadd9):
-        vec![(A4, A5, 94, 0, HALF_BEAT), (B4, B5, 96, HALF_BEAT, HALF_BEAT), (D5, D6, 102, BEAT, BEAT), (C5, C6, 96, 2 * BEAT, HALF_BEAT), (B4, B5, 94, 2 * BEAT + HALF_BEAT, HALF_BEAT), (A4, A5, 96, 3 * BEAT, HALF_BEAT), (G4, G5, 94, 3 * BEAT + HALF_BEAT, HALF_BEAT)],
+        vec![
+            (A4, A5, 94, 0, HALF_BEAT),
+            (B4, B5, 96, HALF_BEAT, HALF_BEAT),
+            (D5, D6, 102, BEAT, BEAT),
+            (C5, C6, 96, 2 * BEAT, HALF_BEAT),
+            (B4, B5, 94, 2 * BEAT + HALF_BEAT, HALF_BEAT),
+            (A4, A5, 96, 3 * BEAT, HALF_BEAT),
+            (G4, G5, 94, 3 * BEAT + HALF_BEAT, HALF_BEAT),
+        ],
         // Bar 32 (G/B):
-        vec![(B4, B5, 96, 0, HALF_BEAT), (D5, D6, 98, HALF_BEAT, HALF_BEAT), (G5, G6, 106, BEAT, BEAT), (B5, B6, 108, 2 * BEAT, HALF_BEAT), (A5, A6, 102, 2 * BEAT + HALF_BEAT, HALF_BEAT), (G5, G6, 104, 3 * BEAT, BEAT)],
+        vec![
+            (B4, B5, 96, 0, HALF_BEAT),
+            (D5, D6, 98, HALF_BEAT, HALF_BEAT),
+            (G5, G6, 106, BEAT, BEAT),
+            (B5, B6, 108, 2 * BEAT, HALF_BEAT),
+            (A5, A6, 102, 2 * BEAT + HALF_BEAT, HALF_BEAT),
+            (G5, G6, 104, 3 * BEAT, BEAT),
+        ],
         // Bar 33 (C):
-        vec![(E5, E6, 100, 0, HALF_BEAT), (G5, G6, 104, HALF_BEAT, HALF_BEAT), (C6, C7, 108, BEAT, BEAT), (B5, B6, 102, 2 * BEAT, HALF_BEAT), (A5, A6, 100, 2 * BEAT + HALF_BEAT, HALF_BEAT), (G5, G6, 98, 3 * BEAT, BEAT)],
+        vec![
+            (E5, E6, 100, 0, HALF_BEAT),
+            (G5, G6, 104, HALF_BEAT, HALF_BEAT),
+            (C6, C7, 108, BEAT, BEAT),
+            (B5, B6, 102, 2 * BEAT, HALF_BEAT),
+            (A5, A6, 100, 2 * BEAT + HALF_BEAT, HALF_BEAT),
+            (G5, G6, 98, 3 * BEAT, BEAT),
+        ],
         // Bar 34 (Am7 -> D7):
-        vec![(A4, A5, 98, 0, HALF_BEAT), (C5, C6, 100, HALF_BEAT, HALF_BEAT), (E5, E6, 104, BEAT, HALF_BEAT), (FS5, FS6, 106, BEAT + HALF_BEAT, HALF_BEAT), (D6, D7, 110, 2 * BEAT, BEAT), (C6, C7, 102, 3 * BEAT, BEAT)],
+        vec![
+            (A4, A5, 98, 0, HALF_BEAT),
+            (C5, C6, 100, HALF_BEAT, HALF_BEAT),
+            (E5, E6, 104, BEAT, HALF_BEAT),
+            (FS5, FS6, 106, BEAT + HALF_BEAT, HALF_BEAT),
+            (D6, D7, 110, 2 * BEAT, BEAT),
+            (C6, C7, 102, 3 * BEAT, BEAT),
+        ],
         // Bar 35 (G): Grand Resolution!
-        vec![(B5, B6, 106, 0, BEAT), (A5, A6, 100, BEAT, BEAT), (G5, G6, 112, 2 * BEAT, 2 * BEAT)],
+        vec![
+            (B5, B6, 106, 0, BEAT),
+            (A5, A6, 100, BEAT, BEAT),
+            (G5, G6, 112, 2 * BEAT, 2 * BEAT),
+        ],
     ];
 
     for (i, notes) in piano_melody_climax.iter().enumerate() {
@@ -999,12 +1077,24 @@ fn notes_to_midi_track(
     let mut raw_events: Vec<(u64, RawEv)> = Vec::new();
 
     for n in notes {
-        raw_events.push((n.start_tick, RawEv::NoteOn { pitch: n.pitch, vel: n.velocity }));
+        raw_events.push((
+            n.start_tick,
+            RawEv::NoteOn {
+                pitch: n.pitch,
+                vel: n.velocity,
+            },
+        ));
         raw_events.push((n.end_tick, RawEv::NoteOff { pitch: n.pitch }));
     }
 
     for p in pedals {
-        raw_events.push((p.tick, RawEv::CC { controller: p.controller, value: p.value }));
+        raw_events.push((
+            p.tick,
+            RawEv::CC {
+                controller: p.controller,
+                value: p.value,
+            },
+        ));
     }
 
     // Sort by tick. NoteOff before NoteOn if same tick
@@ -1095,11 +1185,24 @@ fn main() {
         + comp.bass_notes.len();
 
     println!("   Total notes generated: {}", total_notes);
-    println!("   - Pizzicato Strings: {} notes (Preset 45)", comp.pizzicato_notes.len());
-    println!("   - Acoustic Guitar: {} notes (Preset 25)", comp.guitar_notes.len());
-    println!("   - Grand Piano: {} notes, {} pedal events (Preset 0)", comp.piano_notes.len(), comp.piano_pedals.len());
+    println!(
+        "   - Pizzicato Strings: {} notes (Preset 45)",
+        comp.pizzicato_notes.len()
+    );
+    println!(
+        "   - Acoustic Guitar: {} notes (Preset 25)",
+        comp.guitar_notes.len()
+    );
+    println!(
+        "   - Grand Piano: {} notes, {} pedal events (Preset 0)",
+        comp.piano_notes.len(),
+        comp.piano_pedals.len()
+    );
     println!("   - Cello: {} notes (Preset 42)", comp.cello_notes.len());
-    println!("   - Double Bass: {} notes (Preset 43)", comp.bass_notes.len());
+    println!(
+        "   - Double Bass: {} notes (Preset 43)",
+        comp.bass_notes.len()
+    );
 
     // 1. Export Standard MIDI file (.mid)
     let tempo: u32 = 535_714; // 112 BPM = 60_000_000 / 112 ≈ 535,714 us/beat
@@ -1160,8 +1263,17 @@ fn main() {
                         bank: 0,
                         preset: 45,
                     },
-                    mixer: TrackMixerSettings { mute: false, solo: false, volume_db: 0.5, pan: 0.25 },
-                    input: TrackInputSettings { armed: false, channel_filter: None, transpose: 0 },
+                    mixer: TrackMixerSettings {
+                        mute: false,
+                        solo: false,
+                        volume_db: 0.5,
+                        pan: 0.25,
+                    },
+                    input: TrackInputSettings {
+                        armed: false,
+                        channel_filter: None,
+                        transpose: 0,
+                    },
                     mode: TrackMode::Melodic,
                 },
                 TrackData {
@@ -1174,8 +1286,17 @@ fn main() {
                         bank: 0,
                         preset: 25,
                     },
-                    mixer: TrackMixerSettings { mute: false, solo: false, volume_db: -0.5, pan: -0.30 },
-                    input: TrackInputSettings { armed: false, channel_filter: None, transpose: 0 },
+                    mixer: TrackMixerSettings {
+                        mute: false,
+                        solo: false,
+                        volume_db: -0.5,
+                        pan: -0.30,
+                    },
+                    input: TrackInputSettings {
+                        armed: false,
+                        channel_filter: None,
+                        transpose: 0,
+                    },
                     mode: TrackMode::Melodic,
                 },
                 TrackData {
@@ -1188,8 +1309,17 @@ fn main() {
                         bank: 0,
                         preset: 0,
                     },
-                    mixer: TrackMixerSettings { mute: false, solo: false, volume_db: 0.0, pan: -0.05 },
-                    input: TrackInputSettings { armed: false, channel_filter: None, transpose: 0 },
+                    mixer: TrackMixerSettings {
+                        mute: false,
+                        solo: false,
+                        volume_db: 0.0,
+                        pan: -0.05,
+                    },
+                    input: TrackInputSettings {
+                        armed: false,
+                        channel_filter: None,
+                        transpose: 0,
+                    },
                     mode: TrackMode::Melodic,
                 },
                 TrackData {
@@ -1202,8 +1332,17 @@ fn main() {
                         bank: 0,
                         preset: 42,
                     },
-                    mixer: TrackMixerSettings { mute: false, solo: false, volume_db: -0.5, pan: -0.15 },
-                    input: TrackInputSettings { armed: false, channel_filter: None, transpose: 0 },
+                    mixer: TrackMixerSettings {
+                        mute: false,
+                        solo: false,
+                        volume_db: -0.5,
+                        pan: -0.15,
+                    },
+                    input: TrackInputSettings {
+                        armed: false,
+                        channel_filter: None,
+                        transpose: 0,
+                    },
                     mode: TrackMode::Melodic,
                 },
                 TrackData {
@@ -1216,8 +1355,17 @@ fn main() {
                         bank: 0,
                         preset: 43,
                     },
-                    mixer: TrackMixerSettings { mute: false, solo: false, volume_db: 1.0, pan: 0.0 },
-                    input: TrackInputSettings { armed: false, channel_filter: None, transpose: 0 },
+                    mixer: TrackMixerSettings {
+                        mute: false,
+                        solo: false,
+                        volume_db: 1.0,
+                        pan: 0.0,
+                    },
+                    input: TrackInputSettings {
+                        armed: false,
+                        channel_filter: None,
+                        transpose: 0,
+                    },
                     mode: TrackMode::Melodic,
                 },
             ],
@@ -1228,7 +1376,10 @@ fn main() {
     let proj_toml = toml::to_string_pretty(&project).expect("Failed to serialize .midiproj");
     fs::write(proj_path, &proj_toml).expect("Failed to write .midiproj file");
     let loaded: ProjectFile = toml::from_str(&proj_toml).expect("Failed to reload .midiproj");
-    println!("✅ Native Project exported & verified ({} tracks): {proj_path}", loaded.midi.tracks.len());
+    println!(
+        "✅ Native Project exported & verified ({} tracks): {proj_path}",
+        loaded.midi.tracks.len()
+    );
 
     println!("\n🎉 Playable with midi_player! Run command:");
     println!("   cargo r -r -- whispering_leaves.midiproj");

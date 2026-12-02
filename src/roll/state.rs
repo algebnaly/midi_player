@@ -50,6 +50,7 @@ pub struct RollState {
 
     pub default_note_beats: RefCell<f64>,
     pub pedal_active: RefCell<bool>,
+    pub recording_status: RefCell<Option<String>>,
     pub clipboard: RefCell<Option<GhostNotes>>,
     pub ghost_notes: RefCell<Option<GhostNotes>>,
 
@@ -93,6 +94,7 @@ impl Default for RollState {
             put_length_quantization_enabled: RefCell::new(false),
             default_note_beats: RefCell::new(1.0),
             pedal_active: RefCell::new(false),
+            recording_status: RefCell::new(None),
             clipboard: RefCell::new(None),
             ghost_notes: RefCell::new(None),
             seek_callback: RefCell::new(None),
@@ -131,6 +133,11 @@ impl RollState {
         self.update_status();
     }
 
+    pub fn set_recording_status(&self, status: Option<String>) {
+        *self.recording_status.borrow_mut() = status;
+        self.update_status();
+    }
+
     pub fn connect_status<F: Fn(&str) + 'static>(&self, f: F) {
         *self.status_callback.borrow_mut() = Some(Box::new(f));
     }
@@ -159,7 +166,7 @@ impl RollState {
     pub fn get_playhead_tick(&self) -> f64 {
         let time = *self.playhead_time.borrow();
         if let Some(midi) = &*self.data.borrow() {
-            time * midi.ticks_per_beat as f64 * (midi.get_bpm() / 60.0)
+            midi.seconds_to_tick(time)
         } else {
             0.0
         }
@@ -270,6 +277,9 @@ impl RollState {
         } else {
             format!("[{mode_status}]")
         };
+        if let Some(rec_status) = &*self.recording_status.borrow() {
+            msg = format!("[{rec_status}] {msg}");
+        }
         if *self.pedal_active.borrow() {
             msg.push_str(" [PEDAL]");
         }

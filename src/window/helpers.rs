@@ -23,12 +23,56 @@ pub fn cached_midi_port_position(
         .map(|index| index as u32 + 1)
 }
 
-pub fn midi_input_target(midi: &MidiData, active_index: usize) -> Option<(TrackId, usize)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MidiInputRoute {
+    pub track_id: TrackId,
+    pub synth_index: usize,
+    pub channel_override: Option<u8>,
+    pub transpose: i8,
+}
+
+pub fn midi_input_route(midi: &MidiData, active_index: usize) -> Option<MidiInputRoute> {
     midi.tracks
         .iter()
         .find(|track| track.input.armed)
         .or_else(|| midi.tracks.get(active_index))
-        .map(|track| (track.id, track.synth_index))
+        .map(|track| {
+            let channel_override = if matches!(&track.mode, TrackMode::Drum(_)) {
+                Some(9)
+            } else {
+                track.input.channel_filter
+            };
+            MidiInputRoute {
+                track_id: track.id,
+                synth_index: track.synth_index,
+                channel_override,
+                transpose: track.input.transpose,
+            }
+        })
+}
+
+pub fn apply_midi_input_route(
+    manager: &crate::midi_input::MidiInputManager,
+    midi: &MidiData,
+    active_index: usize,
+) {
+    if let Some(route) = midi_input_route(midi, active_index) {
+        manager.set_target_route(
+            route.track_id,
+            route.synth_index,
+            route.channel_override,
+            route.transpose,
+        );
+    }
+}
+
+pub fn midi_input_target_name(midi: &MidiData, active_index: usize) -> String {
+    midi.tracks
+        .iter()
+        .find(|track| track.input.armed)
+        .or_else(|| midi.tracks.get(active_index))
+        .map(|track| track.name.clone())
+        .unwrap_or_else(|| "Track".to_string())
 }
 
 pub fn rebuild_track_widgets(
@@ -152,6 +196,18 @@ impl TrackUi {
         if notify {
             self.roll.notify_data_changed();
         }
+    }
+
+    pub fn refresh_previews(&self) {
+        let Some(midi) = self.roll.get_data_clone() else {
+            return;
+        };
+        let Some(active_id) = self.roll.active_track_id() else {
+            return;
+        };
+        let was_syncing = self.syncing.replace(true);
+        rebuild_track_widgets(&midi, &self.model, &self.list_box, active_id);
+        self.syncing.set(was_syncing);
     }
 }
 

@@ -45,8 +45,14 @@ pub struct CustomSequencer {
     /// Index of the next event to be dispatched.
     pub current_event_idx: usize,
     /// End of the loop region in seconds (computed on [`load`](Self::load)).
-    /// When the playhead reaches this point, playback loops back to 0.
+    /// When the playhead reaches this point, playback loops back to 0 unless
+    /// [`linear_mode`](Self::linear_mode) is active.
     pub loop_end_time: f64,
+    /// When `true` (e.g. during MIDI recording), playback advances linearly
+    /// without wrapping at `loop_end_time`.
+    pub linear_mode: bool,
+    /// Current tempo in BPM, used for sample-accurate metronome synthesis.
+    pub bpm: f64,
     /// Pre-allocated per-track work buffers (avoids heap allocation in the
     /// real-time callback).  Grown on demand.
     track_buf_l: Vec<f32>,
@@ -69,6 +75,8 @@ impl CustomSequencer {
             playhead_time: 0.0,
             current_event_idx: 0,
             loop_end_time: 0.0,
+            linear_mode: false,
+            bpm: 120.0,
             track_buf_l: vec![0.0f32; 4096],
             track_buf_r: vec![0.0f32; 4096],
             active_notes: HashMap::new(),
@@ -86,6 +94,7 @@ impl CustomSequencer {
         self.current_event_idx = 0;
         self.playhead_time = 0.0;
         self.loop_end_time = Self::compute_loop_end(data);
+        self.bpm = data.get_bpm();
         self.active_notes.clear();
         self.active_controllers.clear();
         self.update_synth_mixers(data);
@@ -102,6 +111,7 @@ impl CustomSequencer {
         self.current_event_idx = 0;
         self.playhead_time = 0.0;
         self.loop_end_time = Self::compute_loop_end(data);
+        self.bpm = data.get_bpm();
         // Deliberately do NOT clear active_notes — seek() will diff.
         self.update_synth_mixers(data);
     }
@@ -253,12 +263,27 @@ impl CustomSequencer {
         right: &mut [f32],
         sample_rate: f64,
     ) {
+        self.render_block_with_metronome(synths, live_notes, left, right, sample_rate, false);
+    }
+
+    /// Render one block of audio into `left` / `right`, optionally mixing a
+    /// sample-accurate metronome click track.
+    pub fn render_block_with_metronome(
+        &mut self,
+        synths: &mut [TrackSynth],
+        live_notes: &HashMap<LiveNoteKey, (usize, u8)>,
+        left: &mut [f32],
+        right: &mut [f32],
+        sample_rate: f64,
+        metronome_enabled: bool,
+    ) {
         let frames_total = left.len().min(right.len());
         let mut frames_rendered = 0;
+        let looping = !self.linear_mode && self.loop_end_time > 0.0;
 
         while frames_rendered < frames_total {
             // Check for loop: if playhead is at or past the loop end, rewind.
-            if self.loop_end_time > 0.0 && self.playhead_time >= self.loop_end_time {
+            if looping && self.playhead_time >= self.loop_end_time {
                 self.silence_sequence_notes(synths, live_notes);
                 self.playhead_time = 0.0;
                 self.current_event_idx = 0;
@@ -308,14 +333,14 @@ impl CustomSequencer {
                 if dt <= 0.0 {
                     0
                 } else {
-                    (dt * sample_rate).round() as usize
+                    (dt * sample_rate).round().max(1.0) as usize
                 }
             } else {
                 frames_total - frames_rendered
             };
 
             // Also limit chunk to the loop end so we don't overshoot.
-            let frames_to_loop_end = if self.loop_end_time > 0.0 {
+            let frames_to_loop_end = if looping {
                 let dt = self.loop_end_time - self.playhead_time;
                 if dt <= 0.0 {
                     0
@@ -362,6 +387,16 @@ impl CustomSequencer {
                         left[frames_rendered + i] += track_left[i] * gain_l;
                         right[frames_rendered + i] += track_right[i] * gain_r;
                     }
+                }
+
+                if metronome_enabled {
+                    mix_metronome_chunk(
+                        self.playhead_time,
+                        self.bpm,
+                        sample_rate,
+                        &mut left[frames_rendered..end_idx],
+                        &mut right[frames_rendered..end_idx],
+                    );
                 }
 
                 frames_rendered += chunk_frames;
@@ -488,6 +523,49 @@ fn live_owns_output(
         })
 }
 
+fn mix_metronome_chunk(
+    start_time: f64,
+    bpm: f64,
+    sample_rate: f64,
+    left: &mut [f32],
+    right: &mut [f32],
+) {
+    if sample_rate <= 0.0 {
+        return;
+    }
+    let safe_bpm = if bpm.is_finite() && bpm > 0.0 {
+        bpm
+    } else {
+        120.0
+    };
+    let beat_sec = 60.0 / safe_bpm;
+    const CLICK_DUR: f64 = 0.025;
+    let inv_sr = 1.0 / sample_rate;
+
+    for i in 0..left.len().min(right.len()) {
+        let t = start_time + i as f64 * inv_sr;
+        if t < 0.0 {
+            continue;
+        }
+        let beat_idx = (t / beat_sec).floor() as u64;
+        let phase_sec = t - beat_idx as f64 * beat_sec;
+        if phase_sec < CLICK_DUR {
+            let is_downbeat = beat_idx % BEATS_PER_BAR == 0;
+            let (freq, amp, decay_rate) = if is_downbeat {
+                (1320.0, 0.35f32, 160.0)
+            } else {
+                (880.0, 0.22f32, 190.0)
+            };
+            let attack = (phase_sec / 0.001).min(1.0) as f32;
+            let env = attack * (-phase_sec * decay_rate).exp() as f32;
+            let osc = (std::f64::consts::TAU * freq * phase_sec).sin() as f32;
+            let sample = osc * amp * env;
+            left[i] += sample;
+            right[i] += sample;
+        }
+    }
+}
+
 fn send_to_synth(
     synths: &mut [TrackSynth],
     synth_index: usize,
@@ -585,5 +663,92 @@ mod tests {
         // Silence sequence notes: should clear active CC 64
         sequencer.silence_sequence_notes(&mut synths, &live_notes);
         assert_eq!(sequencer.active_controllers.get(&(0, 0, 64)), None);
+    }
+
+    #[test]
+    fn linear_mode_advances_past_loop_end_without_rewinding() {
+        let mut sequencer = CustomSequencer::new();
+        let mut data = MidiData::new_empty(&["Piano".into()]);
+        data.tracks[0].notes.push(crate::midi::Note {
+            pitch: 60,
+            velocity: 100,
+            start_tick: 0,
+            end_tick: 480,
+            channel: 0,
+        });
+        sequencer.load(&data);
+        // 1 bar at 120 BPM = 2.0 seconds
+        assert!((sequencer.loop_end_time - 2.0).abs() < 1e-6);
+        sequencer.linear_mode = true;
+
+        let live_notes = HashMap::new();
+        let mut synths: Vec<TrackSynth> = Vec::new();
+        let mut left = vec![0.0f32; 4800]; // 0.1s at 48kHz
+        let mut right = vec![0.0f32; 4800];
+
+        sequencer.playhead_time = 1.95;
+        sequencer.render_block(&mut synths, &live_notes, &mut left, &mut right, 48_000.0);
+        assert!(
+            sequencer.playhead_time > 2.04,
+            "expected playhead past 2.0s in linear mode, got {}",
+            sequencer.playhead_time
+        );
+    }
+
+    #[test]
+    fn metronome_emits_downbeat_and_weak_beat_clicks_and_silence_mid_beat() {
+        let mut sequencer = CustomSequencer::new();
+        let data = MidiData::new_empty(&["Piano".into()]);
+        sequencer.load(&data);
+        sequencer.linear_mode = true;
+
+        let live_notes = HashMap::new();
+        let mut synths: Vec<TrackSynth> = Vec::new();
+        let mut downbeat_l = vec![0.0f32; 1200]; // 25ms at 48kHz
+        let mut downbeat_r = vec![0.0f32; 1200];
+
+        sequencer.playhead_time = 0.0;
+        sequencer.render_block_with_metronome(
+            &mut synths,
+            &live_notes,
+            &mut downbeat_l,
+            &mut downbeat_r,
+            48_000.0,
+            true,
+        );
+        let peak_downbeat = downbeat_l.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+
+        // Mid-beat at 0.25s (120 BPM beat is 0.5s) -> silent
+        let mut mid_l = vec![0.0f32; 1200];
+        let mut mid_r = vec![0.0f32; 1200];
+        sequencer.playhead_time = 0.25;
+        sequencer.render_block_with_metronome(
+            &mut synths,
+            &live_notes,
+            &mut mid_l,
+            &mut mid_r,
+            48_000.0,
+            true,
+        );
+        let peak_mid = mid_l.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+
+        // Beat 1 at 0.5s -> audible click, quieter than downbeat
+        let mut weak_l = vec![0.0f32; 1200];
+        let mut weak_r = vec![0.0f32; 1200];
+        sequencer.playhead_time = 0.5;
+        sequencer.render_block_with_metronome(
+            &mut synths,
+            &live_notes,
+            &mut weak_l,
+            &mut weak_r,
+            48_000.0,
+            true,
+        );
+        let peak_weak = weak_l.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+
+        assert!(peak_downbeat > 0.2, "downbeat peak = {peak_downbeat}");
+        assert!(peak_weak > 0.1, "weak beat peak = {peak_weak}");
+        assert!(peak_downbeat > peak_weak);
+        assert_eq!(peak_mid, 0.0);
     }
 }

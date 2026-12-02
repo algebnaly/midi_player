@@ -154,7 +154,11 @@ pub fn render_ghost_drum_notes(
         let row_top = vp.drum_row_to_y(row, total_rows) as f32;
         let center_y = row_top + zy / 2.0;
 
-        if x + hit_size < kw || x > width || center_y + hit_size < 0.0 || center_y - hit_size > height {
+        if x + hit_size < kw
+            || x > width
+            || center_y + hit_size < 0.0
+            || center_y - hit_size > height
+        {
             continue;
         }
 
@@ -166,9 +170,21 @@ pub fn render_ghost_drum_notes(
 
         let rect = graphene::Rect::new(x, center_y - half_y, final_w, size_y);
         snapshot.append_color(&ghost_fill, &rect);
-        snapshot.append_color(&ghost_border, &graphene::Rect::new(x, center_y - half_y, final_w, 1.0));
-        snapshot.append_color(&ghost_border, &graphene::Rect::new(x, center_y + half_y - 1.0, final_w, 1.0));
-        snapshot.append_color(&ghost_border, &graphene::Rect::new(x, center_y - half_y, 1.0, size_y));
-        snapshot.append_color(&ghost_border, &graphene::Rect::new(x + final_w - 1.0, center_y - half_y, 1.0, size_y));
+        snapshot.append_color(
+            &ghost_border,
+            &graphene::Rect::new(x, center_y - half_y, final_w, 1.0),
+        );
+        snapshot.append_color(
+            &ghost_border,
+            &graphene::Rect::new(x, center_y + half_y - 1.0, final_w, 1.0),
+        );
+        snapshot.append_color(
+            &ghost_border,
+            &graphene::Rect::new(x, center_y - half_y, 1.0, size_y),
+        );
+        snapshot.append_color(
+            &ghost_border,
+            &graphene::Rect::new(x + final_w - 1.0, center_y - half_y, 1.0, size_y),
+        );
     }
 }

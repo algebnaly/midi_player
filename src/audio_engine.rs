@@ -6,11 +6,11 @@
 //! configure itself accordingly.
 
 use crate::midi::MidiEventType;
-use crate::midi_input::{LiveMidiEvent, LiveNoteKey};
+use crate::midi_input::{LiveMidiEvent, LiveNoteKey, RecordedMidiEvent};
 use crate::sequencer::CustomSequencer;
 use crate::synth::TrackSynth;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 use oxisynth::Synth;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -42,8 +42,11 @@ impl AudioEngine {
         synths: Arc<Mutex<Vec<TrackSynth>>>,
         preview_synth: Arc<Mutex<Synth>>,
         live_midi_rx: Receiver<LiveMidiEvent>,
+        recorded_midi_tx: Sender<RecordedMidiEvent>,
         live_notes: Arc<Mutex<HashMap<LiveNoteKey, (usize, u8)>>>,
         paused: Arc<AtomicBool>,
+        recording: Arc<AtomicBool>,
+        metronome_enabled: Arc<AtomicBool>,
         global_gain: Arc<AtomicU32>,
         silence_flushed: Arc<AtomicBool>,
     ) -> anyhow::Result<Self> {
@@ -88,6 +91,8 @@ impl AudioEngine {
                     out_r.fill(0.0);
 
                     let is_paused = paused_clone.load(Ordering::SeqCst);
+                    let is_recording = !is_paused && recording.load(Ordering::Relaxed);
+                    let metronome_on = metronome_enabled.load(Ordering::Relaxed);
 
                     // Keep all live MIDI mutation on the audio thread. The
                     // sequencer lock is also needed while paused so ownership
@@ -96,18 +101,26 @@ impl AudioEngine {
                         && let Ok(mut s_vec) = synths.try_lock()
                         && let Ok(mut held_live_notes) = live_notes.try_lock()
                     {
-                        drain_live_midi(&live_midi_rx, &mut held_live_notes, &seq, &mut s_vec);
+                        drain_live_midi(
+                            &live_midi_rx,
+                            &recorded_midi_tx,
+                            is_recording,
+                            &mut held_live_notes,
+                            &seq,
+                            &mut s_vec,
+                        );
 
                         if !is_paused {
                             // Playing: sequencer dispatch + rendering.
                             tmp_l[..frames].fill(0.0);
                             tmp_r[..frames].fill(0.0);
-                            seq.render_block(
+                            seq.render_block_with_metronome(
                                 &mut s_vec,
                                 &held_live_notes,
                                 tmp_l,
                                 tmp_r,
                                 sample_rate,
+                                metronome_on,
                             );
                             for i in 0..frames {
                                 out_l[i] += tmp_l[i];
@@ -201,11 +214,20 @@ impl AudioEngine {
 
 fn drain_live_midi(
     receiver: &Receiver<LiveMidiEvent>,
+    recorded_tx: &Sender<RecordedMidiEvent>,
+    is_recording: bool,
     live_notes: &mut HashMap<LiveNoteKey, (usize, u8)>,
     sequencer: &CustomSequencer,
     synths: &mut [TrackSynth],
 ) {
+    let playhead_time = sequencer.playhead_time;
     for event in receiver.try_iter() {
+        if is_recording {
+            let _ = recorded_tx.send(RecordedMidiEvent {
+                time_seconds: playhead_time,
+                event,
+            });
+        }
         match event {
             LiveMidiEvent::NoteOn {
                 track_id,

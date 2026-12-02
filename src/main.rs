@@ -28,6 +28,7 @@ mod midi_input;
 mod piano_roll;
 mod player;
 mod project;
+mod recorder;
 mod roll;
 mod roll_stack;
 mod sequencer;
@@ -74,7 +75,10 @@ fn run_cli_export(input_path: &str, output_path: &str) -> anyhow::Result<()> {
     use std::path::Path;
     println!("Loading input file: {input_path}");
     let in_p = Path::new(input_path);
-    let mut data = if in_p.extension().is_some_and(|e| e == project::PROJECT_EXTENSION) {
+    let mut data = if in_p
+        .extension()
+        .is_some_and(|e| e == project::PROJECT_EXTENSION)
+    {
         project::ProjectFile::load(in_p)?.midi
     } else {
         midi::MidiData::load(input_path)?
@@ -88,11 +92,15 @@ fn run_cli_export(input_path: &str, output_path: &str) -> anyhow::Result<()> {
         &cfg.sfz_path,
         cfg.global_gain as f32,
     )?;
+    player.set_export_sample_rate(cfg.export_sample_rate);
 
     // Route tracks to default SF if needed
     for track in &mut data.tracks {
         let is_drum = matches!(&track.mode, midi::TrackMode::Drum(_));
-        if in_p.extension().is_none_or(|e| e != project::PROJECT_EXTENSION) {
+        if in_p
+            .extension()
+            .is_none_or(|e| e != project::PROJECT_EXTENSION)
+        {
             let initial_preset = match &track.synth_source {
                 midi::SynthSource::SoundFont { preset, .. } => *preset,
                 _ => 0,
@@ -113,9 +121,6 @@ fn run_cli_export(input_path: &str, output_path: &str) -> anyhow::Result<()> {
         }
     }
 
-    println!("Rendering audio offline...");
-    let (left, right, sample_rate) = player.render_offline(&data)?;
-
     let out_p = Path::new(output_path);
     let ext = out_p
         .extension()
@@ -124,10 +129,26 @@ fn run_cli_export(input_path: &str, output_path: &str) -> anyhow::Result<()> {
         .to_lowercase();
     match ext.as_str() {
         "wav" => {
+            let wav_depth = audio_export::WavBitDepth::from_bits(cfg.export_wav_bits);
+            println!(
+                "Rendering WAV audio offline ({} Hz, {})...",
+                cfg.export_sample_rate,
+                wav_depth.label()
+            );
+            let (left, right, sample_rate) = player.render_offline(&data)?;
             println!("Encoding to WAV: {output_path}...");
-            audio_export::export_wav(output_path, &left, &right, sample_rate)?;
+            audio_export::export_wav_with_depth(
+                output_path,
+                &left,
+                &right,
+                sample_rate,
+                wav_depth,
+            )?;
         }
         "mp3" => {
+            let mp3_rate = audio_export::normalize_mp3_sample_rate(cfg.export_sample_rate);
+            println!("Rendering MP3 audio offline ({mp3_rate} Hz, 320 kbps)...");
+            let (left, right, sample_rate) = player.render_offline_at_rate(&data, mp3_rate)?;
             println!("Encoding to MP3 (320 kbps): {output_path}...");
             audio_export::export_mp3(output_path, &left, &right, sample_rate)?;
         }

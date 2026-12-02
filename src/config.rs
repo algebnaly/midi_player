@@ -25,6 +25,10 @@ pub struct AppConfig {
     pub clap_plugin_path: String,
     /// Path to an SFZ file to test sfizz-rs.
     pub sfz_path: String,
+    /// Sample rate (Hz) used for offline audio export (e.g. 48000, 96000).
+    pub export_sample_rate: u32,
+    /// Bit depth for WAV export: 16 (PCM), 24 (PCM, default), or 32 (IEEE float).
+    pub export_wav_bits: u16,
     /// Directories to scan for soundbanks (*.sf2, *.sfz, *.clap)
     pub soundbank_dirs: Vec<String>,
 }
@@ -39,6 +43,8 @@ impl Default for AppConfig {
             drum_soundfont_path: String::new(),
             clap_plugin_path: "./plugin.clap".to_string(),
             sfz_path: String::new(),
+            export_sample_rate: 48_000,
+            export_wav_bits: 24,
             soundbank_dirs: vec![
                 "~/.local/share/midi_player/soundbanks".to_string(),
                 "~/.soundfonts".to_string(),

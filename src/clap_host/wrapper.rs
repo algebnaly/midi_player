@@ -26,7 +26,9 @@ use super::host::{MidiPlayerHost, MidiPlayerHostMainThread, MidiPlayerHostShared
 /// It only holds the audio-processing handle; for GUI use [`ClapPluginGuiHandle`].
 pub struct ClapPluginWrapper {
     /// The started audio processor handle.
-    audio_processor: StartedPluginAudioProcessor<MidiPlayerHost>,
+    audio_processor: Option<StartedPluginAudioProcessor<MidiPlayerHost>>,
+    /// Currently active audio sample rate (Hz).
+    sample_rate: u32,
     /// Host-side audio buffers matching the plugin's port layout.
     buffers: HostAudioBuffers,
     /// Monotonically increasing sample counter used for the `steady_time`
@@ -133,7 +135,8 @@ impl ClapPluginWrapper {
             .start_processing()?;
 
         let wrapper = Self {
-            audio_processor,
+            audio_processor: Some(audio_processor),
+            sample_rate,
             buffers: HostAudioBuffers::from_config(config),
             steady_counter: 0,
             pending_events: EventBuffer::new(),
@@ -217,6 +220,74 @@ impl ClapPluginWrapper {
         }
     }
 
+    /// Hard-reset all active voices, pending events, and internal DSP buffers
+    /// (envelopes, reverb/delay tails, oscillators) for clean offline rendering.
+    pub fn reset_audio(&mut self) {
+        self.send_all_notes_off();
+        for ch in 0..16 {
+            self.send_control_change(ch, 64, 0);
+            self.send_control_change(ch, 120, 0);
+            self.send_control_change(ch, 123, 0);
+        }
+        let mut dummy_l = [0.0f32; 64];
+        let mut dummy_r = [0.0f32; 64];
+        self.render_block(&mut dummy_l, &mut dummy_r);
+        self.pending_events.clear();
+        self.active_notes = [[false; 128]; 16];
+        self.steady_counter = 0;
+        if let Some(proc) = &mut self.audio_processor {
+            proc.reset();
+        }
+    }
+
+    /// Re-activate the CLAP plugin at a different `sample_rate` while preserving
+    /// its in-memory parameter state on `gui_handle.instance`. No-op if unchanged.
+    pub fn set_sample_rate(
+        &mut self,
+        gui_handle: &mut ClapPluginGuiHandle,
+        sample_rate: u32,
+    ) -> Result<(), Box<dyn Error>> {
+        if self.sample_rate == sample_rate {
+            return Ok(());
+        }
+        let Some(started) = self.audio_processor.take() else {
+            return Err("CLAP audio processor unavailable".into());
+        };
+        let prev_rate = self.sample_rate;
+        let stopped = started.stop_processing();
+        gui_handle.instance.deactivate(stopped);
+
+        let config = Self::build_audio_config(sample_rate);
+        match gui_handle
+            .instance
+            .activate(|_, _| (), config.as_clack_plugin_config())
+            .and_then(|proc| proc.start_processing().map_err(Into::into))
+        {
+            Ok(restarted) => {
+                self.buffers = HostAudioBuffers::from_config(config);
+                self.sample_rate = sample_rate;
+                self.steady_counter = 0;
+                self.pending_events.clear();
+                self.active_notes = [[false; 128]; 16];
+                self.audio_processor = Some(restarted);
+                Ok(())
+            }
+            Err(err) => {
+                // Best-effort recovery at the previous sample rate.
+                let fallback_cfg = Self::build_audio_config(prev_rate);
+                if let Ok(proc) = gui_handle
+                    .instance
+                    .activate(|_, _| (), fallback_cfg.as_clack_plugin_config())
+                    && let Ok(restarted) = proc.start_processing()
+                {
+                    self.buffers = HostAudioBuffers::from_config(fallback_cfg);
+                    self.audio_processor = Some(restarted);
+                }
+                Err(Box::new(err))
+            }
+        }
+    }
+
     /// Update the transport tempo (BPM) reported to the plugin.
     pub fn set_tempo(&mut self, bpm: f64) {
         self.tempo = bpm;
@@ -271,7 +342,12 @@ impl ClapPluginWrapper {
             time_signature_denominator: 4,
         };
 
-        let _result = self.audio_processor.process(
+        let Some(audio_processor) = &mut self.audio_processor else {
+            self.pending_events.clear();
+            return;
+        };
+
+        let _result = audio_processor.process(
             &ins,
             &mut outs,
             &input_events,

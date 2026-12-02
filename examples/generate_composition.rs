@@ -117,16 +117,66 @@ struct ControlEvent {
 fn gm_drum_map() -> DrumMap {
     DrumMap {
         entries: vec![
-            DrumMapEntry { pitch: 36, name: "Bass Drum 1".into(), short_name: "Kick".into(), category: DrumCategory::Kick },
-            DrumMapEntry { pitch: 37, name: "Side Stick".into(), short_name: "Stick".into(), category: DrumCategory::Snare },
-            DrumMapEntry { pitch: 38, name: "Acoustic Snare".into(), short_name: "Snare".into(), category: DrumCategory::Snare },
-            DrumMapEntry { pitch: 42, name: "Closed Hi-Hat".into(), short_name: "ClHat".into(), category: DrumCategory::HiHat },
-            DrumMapEntry { pitch: 46, name: "Open Hi-Hat".into(), short_name: "OpHat".into(), category: DrumCategory::HiHat },
-            DrumMapEntry { pitch: 49, name: "Crash Cymbal 1".into(), short_name: "Crash".into(), category: DrumCategory::Cymbal },
-            DrumMapEntry { pitch: 51, name: "Ride Cymbal 1".into(), short_name: "Ride".into(), category: DrumCategory::Cymbal },
-            DrumMapEntry { pitch: 43, name: "High Floor Tom".into(), short_name: "FTom".into(), category: DrumCategory::Tom },
-            DrumMapEntry { pitch: 47, name: "Low-Mid Tom".into(), short_name: "MTom".into(), category: DrumCategory::Tom },
-            DrumMapEntry { pitch: 50, name: "High Tom".into(), short_name: "HTom".into(), category: DrumCategory::Tom },
+            DrumMapEntry {
+                pitch: 36,
+                name: "Bass Drum 1".into(),
+                short_name: "Kick".into(),
+                category: DrumCategory::Kick,
+            },
+            DrumMapEntry {
+                pitch: 37,
+                name: "Side Stick".into(),
+                short_name: "Stick".into(),
+                category: DrumCategory::Snare,
+            },
+            DrumMapEntry {
+                pitch: 38,
+                name: "Acoustic Snare".into(),
+                short_name: "Snare".into(),
+                category: DrumCategory::Snare,
+            },
+            DrumMapEntry {
+                pitch: 42,
+                name: "Closed Hi-Hat".into(),
+                short_name: "ClHat".into(),
+                category: DrumCategory::HiHat,
+            },
+            DrumMapEntry {
+                pitch: 46,
+                name: "Open Hi-Hat".into(),
+                short_name: "OpHat".into(),
+                category: DrumCategory::HiHat,
+            },
+            DrumMapEntry {
+                pitch: 49,
+                name: "Crash Cymbal 1".into(),
+                short_name: "Crash".into(),
+                category: DrumCategory::Cymbal,
+            },
+            DrumMapEntry {
+                pitch: 51,
+                name: "Ride Cymbal 1".into(),
+                short_name: "Ride".into(),
+                category: DrumCategory::Cymbal,
+            },
+            DrumMapEntry {
+                pitch: 43,
+                name: "High Floor Tom".into(),
+                short_name: "FTom".into(),
+                category: DrumCategory::Tom,
+            },
+            DrumMapEntry {
+                pitch: 47,
+                name: "Low-Mid Tom".into(),
+                short_name: "MTom".into(),
+                category: DrumCategory::Tom,
+            },
+            DrumMapEntry {
+                pitch: 50,
+                name: "High Tom".into(),
+                short_name: "HTom".into(),
+                category: DrumCategory::Tom,
+            },
         ],
     }
 }
@@ -328,23 +378,23 @@ fn build_composition() -> Composition {
     // Piano Lead Melody in Verse
     let verse_melody: &[(usize, f64, u8, f64, u8)] = &[
         // (bar_offset_0_7, beat_start, pitch, beat_duration, vel)
-        (0, 0.0, 69, 1.0, 85),  // A4
-        (0, 1.0, 66, 1.0, 80),  // F#4
-        (0, 2.0, 69, 2.0, 86),  // A4
-        (1, 0.0, 74, 2.5, 92),  // D5
-        (1, 2.5, 73, 1.5, 84),  // C#5
-        (2, 0.0, 71, 2.0, 88),  // B4
-        (2, 2.0, 69, 2.0, 84),  // A4
-        (3, 0.0, 66, 3.5, 86),  // F#4
-        (4, 0.0, 67, 1.0, 82),  // G4
-        (4, 1.0, 69, 1.0, 85),  // A4
-        (4, 2.0, 71, 2.0, 89),  // B4
-        (5, 0.0, 74, 2.0, 92),  // D5
-        (5, 2.0, 73, 1.0, 85),  // C#5
-        (5, 3.0, 71, 1.0, 82),  // B4
-        (6, 0.0, 69, 3.0, 86),  // A4
-        (6, 3.0, 71, 1.0, 84),  // B4
-        (7, 0.0, 69, 4.0, 88),  // A4 (sustained)
+        (0, 0.0, 69, 1.0, 85), // A4
+        (0, 1.0, 66, 1.0, 80), // F#4
+        (0, 2.0, 69, 2.0, 86), // A4
+        (1, 0.0, 74, 2.5, 92), // D5
+        (1, 2.5, 73, 1.5, 84), // C#5
+        (2, 0.0, 71, 2.0, 88), // B4
+        (2, 2.0, 69, 2.0, 84), // A4
+        (3, 0.0, 66, 3.5, 86), // F#4
+        (4, 0.0, 67, 1.0, 82), // G4
+        (4, 1.0, 69, 1.0, 85), // A4
+        (4, 2.0, 71, 2.0, 89), // B4
+        (5, 0.0, 74, 2.0, 92), // D5
+        (5, 2.0, 73, 1.0, 85), // C#5
+        (5, 3.0, 71, 1.0, 82), // B4
+        (6, 0.0, 69, 3.0, 86), // A4
+        (6, 3.0, 71, 1.0, 84), // B4
+        (7, 0.0, 69, 4.0, 88), // A4 (sustained)
     ];
 
     for bar_i in 0..8 {
@@ -448,7 +498,11 @@ fn build_composition() -> Composition {
         // Bass 8th-note pulse
         for step in 0..8 {
             let t = b_start + (step as u64) * HALF_BEAT;
-            let v = if step % 2 == 0 { 85 + dyn_boost } else { 72 + dyn_boost };
+            let v = if step % 2 == 0 {
+                85 + dyn_boost
+            } else {
+                72 + dyn_boost
+            };
             comp.add_bass_note(broot, v, t, HALF_BEAT - 20);
         }
 
@@ -559,7 +613,6 @@ fn build_composition() -> Composition {
         (7, 0.0, 78, 1.0, 110),
         (7, 1.0, 79, 1.0, 112),
         (7, 2.0, 81, 2.0, 118), // A5!
-
         // Part 2 (Bars 33 - 40): Climax iteration
         // Bar 33 (G): B5 peak!
         (8, 0.0, 83, 1.5, 122), // B5!!
@@ -729,7 +782,12 @@ fn build_composition() -> Composition {
                 comp.add_piano_note(31, p_vel, b_start, BAR);
                 let pattern = [59, 62, 67, 71, 67, 62, 67, 71];
                 for (s, &p) in pattern.iter().enumerate() {
-                    comp.add_piano_note(p, p_vel - 5, b_start + (s as u64) * HALF_BEAT, HALF_BEAT + 60);
+                    comp.add_piano_note(
+                        p,
+                        p_vel - 5,
+                        b_start + (s as u64) * HALF_BEAT,
+                        HALF_BEAT + 60,
+                    );
                 }
                 comp.add_guitar_note(74, 55, b_start + BEAT, BEAT * 2); // D5 chime
             }
@@ -738,7 +796,12 @@ fn build_composition() -> Composition {
                 comp.add_piano_note(33, p_vel, b_start, BAR);
                 let pattern = [61, 64, 69, 73, 69, 64, 69, 73];
                 for (s, &p) in pattern.iter().enumerate() {
-                    comp.add_piano_note(p, p_vel - 8, b_start + (s as u64) * HALF_BEAT, HALF_BEAT + 60);
+                    comp.add_piano_note(
+                        p,
+                        p_vel - 8,
+                        b_start + (s as u64) * HALF_BEAT,
+                        HALF_BEAT + 60,
+                    );
                 }
                 comp.add_guitar_note(73, 50, b_start + BEAT, BEAT * 2); // C#5 chime
             }
@@ -800,12 +863,24 @@ fn notes_to_midi_track(
     let mut raw_events: Vec<(u64, RawEv)> = Vec::new();
 
     for n in notes {
-        raw_events.push((n.start_tick, RawEv::NoteOn { pitch: n.pitch, vel: n.velocity }));
+        raw_events.push((
+            n.start_tick,
+            RawEv::NoteOn {
+                pitch: n.pitch,
+                vel: n.velocity,
+            },
+        ));
         raw_events.push((n.end_tick, RawEv::NoteOff { pitch: n.pitch }));
     }
 
     for p in pedals {
-        raw_events.push((p.tick, RawEv::CC { controller: p.controller, value: p.value }));
+        raw_events.push((
+            p.tick,
+            RawEv::CC {
+                controller: p.controller,
+                value: p.value,
+            },
+        ));
     }
 
     // Sort by tick. NoteOff before NoteOn if same tick
@@ -881,7 +956,11 @@ fn main() {
         + comp.drum_notes.len();
 
     println!("   Total notes generated: {}", total_notes);
-    println!("   - Piano notes: {}, Pedal events: {}", comp.piano_notes.len(), comp.piano_pedals.len());
+    println!(
+        "   - Piano notes: {}, Pedal events: {}",
+        comp.piano_notes.len(),
+        comp.piano_pedals.len()
+    );
     println!("   - Guitar notes: {}", comp.guitar_notes.len());
     println!("   - Bass notes: {}", comp.bass_notes.len());
     println!("   - Drum notes: {}", comp.drum_notes.len());
@@ -909,7 +988,12 @@ fn main() {
         },
     ];
 
-    let t_piano = notes_to_midi_track("Salamander Grand Piano", 0, &comp.piano_notes, &comp.piano_pedals);
+    let t_piano = notes_to_midi_track(
+        "Salamander Grand Piano",
+        0,
+        &comp.piano_notes,
+        &comp.piano_pedals,
+    );
     let t_guitar = notes_to_midi_track("Telecaster Guitar", 1, &comp.guitar_notes, &[]);
     let t_bass = notes_to_midi_track("Electric Bass", 2, &comp.bass_notes, &[]);
     let t_drums = notes_to_midi_track("Drum Kit", 9, &comp.drum_notes, &[]);
@@ -926,9 +1010,12 @@ fn main() {
     println!("✅ Standard MIDI exported: {mid_path}");
 
     // 2. Export native project file (.midiproj) with dedicated SoundFonts per track
-    let sf_piano = "/home/algebnaly/.local/share/midi_player/sf2/SalamanderGrandPiano-V3+20200602.sf2".to_string();
+    let sf_piano =
+        "/home/algebnaly/.local/share/midi_player/sf2/SalamanderGrandPiano-V3+20200602.sf2"
+            .to_string();
     let sf_guitar = "/home/algebnaly/.local/share/midi_player/sf2/FS Fender Telecaster Electric Guitar Both Pickups and Amp.sf2".to_string();
-    let sf_bass = "/home/algebnaly/.local/share/midi_player/sf2/FS Ibanez Electric Bass Guitar.sf2".to_string();
+    let sf_bass = "/home/algebnaly/.local/share/midi_player/sf2/FS Ibanez Electric Bass Guitar.sf2"
+        .to_string();
     let sf_drums = "/home/algebnaly/.local/share/midi_player/sf2/GeneralUser-GS.sf2".to_string();
 
     let project = ProjectFile {
@@ -944,8 +1031,17 @@ fn main() {
                     notes: comp.piano_notes,
                     control_events: comp.piano_pedals,
                     synth_source: SynthSource::SoundFont { path: sf_piano },
-                    mixer: TrackMixerSettings { mute: false, solo: false, volume_db: 0.0, pan: -0.1 },
-                    input: TrackInputSettings { armed: false, channel_filter: None, transpose: 0 },
+                    mixer: TrackMixerSettings {
+                        mute: false,
+                        solo: false,
+                        volume_db: 0.0,
+                        pan: -0.1,
+                    },
+                    input: TrackInputSettings {
+                        armed: false,
+                        channel_filter: None,
+                        transpose: 0,
+                    },
                     mode: TrackMode::Melodic,
                 },
                 TrackData {
@@ -954,8 +1050,17 @@ fn main() {
                     notes: comp.guitar_notes,
                     control_events: Vec::new(),
                     synth_source: SynthSource::SoundFont { path: sf_guitar },
-                    mixer: TrackMixerSettings { mute: false, solo: false, volume_db: -1.5, pan: -0.35 },
-                    input: TrackInputSettings { armed: false, channel_filter: None, transpose: 0 },
+                    mixer: TrackMixerSettings {
+                        mute: false,
+                        solo: false,
+                        volume_db: -1.5,
+                        pan: -0.35,
+                    },
+                    input: TrackInputSettings {
+                        armed: false,
+                        channel_filter: None,
+                        transpose: 0,
+                    },
                     mode: TrackMode::Melodic,
                 },
                 TrackData {
@@ -964,8 +1069,17 @@ fn main() {
                     notes: comp.bass_notes,
                     control_events: Vec::new(),
                     synth_source: SynthSource::SoundFont { path: sf_bass },
-                    mixer: TrackMixerSettings { mute: false, solo: false, volume_db: 1.5, pan: 0.0 },
-                    input: TrackInputSettings { armed: false, channel_filter: None, transpose: 0 },
+                    mixer: TrackMixerSettings {
+                        mute: false,
+                        solo: false,
+                        volume_db: 1.5,
+                        pan: 0.0,
+                    },
+                    input: TrackInputSettings {
+                        armed: false,
+                        channel_filter: None,
+                        transpose: 0,
+                    },
                     mode: TrackMode::Melodic,
                 },
                 TrackData {
@@ -974,8 +1088,17 @@ fn main() {
                     notes: comp.drum_notes,
                     control_events: Vec::new(),
                     synth_source: SynthSource::SoundFont { path: sf_drums },
-                    mixer: TrackMixerSettings { mute: false, solo: false, volume_db: 0.5, pan: 0.0 },
-                    input: TrackInputSettings { armed: false, channel_filter: None, transpose: 0 },
+                    mixer: TrackMixerSettings {
+                        mute: false,
+                        solo: false,
+                        volume_db: 0.5,
+                        pan: 0.0,
+                    },
+                    input: TrackInputSettings {
+                        armed: false,
+                        channel_filter: None,
+                        transpose: 0,
+                    },
                     mode: TrackMode::Drum(gm_drum_map()),
                 },
             ],
@@ -985,8 +1108,12 @@ fn main() {
     let proj_path = "dawn_of_resonance.midiproj";
     let proj_toml = toml::to_string_pretty(&project).expect("Failed to serialize .midiproj");
     fs::write(proj_path, &proj_toml).expect("Failed to write .midiproj file");
-    let loaded: ProjectFile = toml::from_str(&proj_toml).expect("Failed to reload .midiproj via toml deserialization");
-    println!("✅ Native Project exported & verified ({loaded_tracks} tracks): {proj_path}", loaded_tracks = loaded.midi.tracks.len());
+    let loaded: ProjectFile =
+        toml::from_str(&proj_toml).expect("Failed to reload .midiproj via toml deserialization");
+    println!(
+        "✅ Native Project exported & verified ({loaded_tracks} tracks): {proj_path}",
+        loaded_tracks = loaded.midi.tracks.len()
+    );
     println!("\n🎉 Ready to play! Run:");
     println!("   cargo r -r -- dawn_of_resonance.midiproj");
     println!("   or");

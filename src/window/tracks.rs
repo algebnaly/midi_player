@@ -9,7 +9,7 @@ use crate::midi_input::MidiInputManager;
 use crate::player::Player;
 use crate::soundbank::SoundbankManager;
 
-use super::helpers::{TrackUi, midi_input_target};
+use super::helpers::{TrackUi, apply_midi_input_route};
 use super::track_panel::TrackPanel;
 
 pub fn wire_track_controls(
@@ -118,12 +118,10 @@ pub fn wire_track_controls(
             return;
         };
         active_track.input.armed = button.is_active();
-        let track_id = active_track.id;
-        let synth_index = active_track.synth_index;
-        tracks_arm.roll.update_data(midi);
         if let Some(manager) = midi_manager_arm.borrow().as_ref() {
-            manager.set_target_track(track_id, synth_index);
+            apply_midi_input_route(manager, &midi, active_index);
         }
+        tracks_arm.roll.update_data(midi);
     });
 
     let tracks_add = tracks.clone();
@@ -323,14 +321,10 @@ pub fn wire_track_controls(
                 .roll
                 .get_data_clone()
                 .and_then(|midi| midi.tracks.get(selected as usize).cloned());
-            let target_track = tracks_select
-                .roll
-                .get_data_clone()
-                .and_then(|midi| midi_input_target(&midi, selected as usize));
             if let Some(manager) = midi_manager_track.borrow().as_ref()
-                && let Some((track_id, synth_index)) = target_track
+                && let Some(midi) = tracks_select.roll.get_data_clone()
             {
-                manager.set_target_track(track_id, synth_index);
+                apply_midi_input_route(manager, &midi, selected as usize);
             }
             if let Some(track) = &track_data {
                 let was_syncing = tracks_select.syncing.replace(true);

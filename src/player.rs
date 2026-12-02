@@ -13,10 +13,10 @@
 use crate::audio_engine::AudioEngine;
 use crate::clap_host::{ClapPluginGuiHandle, ClapPluginWrapper};
 use crate::midi::{MidiData, TrackId};
-use crate::midi_input::{LiveMidiEvent, LiveNoteKey};
+use crate::midi_input::{LiveMidiEvent, LiveNoteKey, RecordedMidiEvent};
 use crate::sequencer::CustomSequencer;
 use crate::synth::TrackSynth;
-use crossbeam_channel::{Sender, unbounded};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use oxisynth::{SoundFont, Synth};
 use std::collections::HashMap;
 use std::fs::File;
@@ -36,6 +36,10 @@ pub struct Player {
     _engine: AudioEngine,
     /// Whether playback is currently paused.
     paused: Arc<AtomicBool>,
+    /// Whether physical MIDI recording is currently active.
+    recording: Arc<AtomicBool>,
+    /// Whether the metronome click track is enabled during playback/recording.
+    metronome_enabled: Arc<AtomicBool>,
     /// Master output gain, stored as raw `f32` bits for lock-free audio access.
     global_gain: Arc<AtomicU32>,
     /// Set by the audio callback after it outputs a block while paused.
@@ -45,6 +49,8 @@ pub struct Player {
     current_midi: Arc<Mutex<Option<MidiData>>>,
     /// Producer endpoint used by physical MIDI input callbacks.
     live_midi_tx: Sender<LiveMidiEvent>,
+    /// Consumer endpoint for audio-timestamped recorded MIDI events.
+    recorded_midi_rx: Option<Receiver<RecordedMidiEvent>>,
     /// Live notes currently owned by the physical input, updated by audio.
     live_notes: Arc<Mutex<HashMap<LiveNoteKey, (usize, u8)>>>,
     /// Main-thread GUI handles for CLAP plugins.  Indexed by track.
@@ -52,6 +58,8 @@ pub struct Player {
     clap_gui_handles: Vec<Option<ClapPluginGuiHandle>>,
     /// The sample rate negotiated with the audio device (Hz).
     sample_rate: f64,
+    /// Preferred sample rate for offline audio export (Hz, default 48000).
+    export_sample_rate: u32,
     /// Mapping of synth sources to their indices in the `synths` vector.
     pub loaded_synths: std::collections::HashMap<crate::midi::SynthSource, usize>,
 }
@@ -73,20 +81,57 @@ impl Player {
         sfz_path: &str,
         global_gain: f32,
     ) -> anyhow::Result<Self> {
+        // Validate and load SoundFonts upfront before opening the audio stream.
         let font = Self::load_soundfont(sf2_path)?;
+        let preview_font = Self::load_soundfont(sf2_path)?;
+
+        let synths = Arc::new(Mutex::new(Vec::new()));
+        let sequencer = Arc::new(Mutex::new(CustomSequencer::new()));
+        let preview_synth = Arc::new(Mutex::new(Synth::default()));
+
+        // No sequence is playing yet. Starting paused makes the first Play
+        // follow the same data-sync-and-resume path as later playback, thereby
+        // preserving a playhead position chosen before the first run.
+        let paused = Arc::new(AtomicBool::new(true));
+        let recording = Arc::new(AtomicBool::new(false));
+        let metronome_enabled = Arc::new(AtomicBool::new(false));
+        let global_gain = Arc::new(AtomicU32::new(global_gain.clamp(0.0, 2.0).to_bits()));
+        let silence_flushed = Arc::new(AtomicBool::new(false));
+        let (live_midi_tx, live_midi_rx) = unbounded();
+        let (recorded_midi_tx, recorded_midi_rx) = unbounded();
+        let live_notes = Arc::new(Mutex::new(HashMap::new()));
+
+        let engine = AudioEngine::new(
+            sequencer.clone(),
+            synths.clone(),
+            preview_synth.clone(),
+            live_midi_rx,
+            recorded_midi_tx,
+            live_notes.clone(),
+            paused.clone(),
+            recording.clone(),
+            metronome_enabled.clone(),
+            global_gain.clone(),
+            silence_flushed.clone(),
+        )?;
+
+        let sample_rate = engine.sample_rate;
+
+        if let Ok(mut p_synth) = preview_synth.lock() {
+            p_synth.set_gain(1.0);
+            p_synth.set_sample_rate(sample_rate as f32);
+            p_synth.add_font(preview_font, true);
+        }
 
         let mut main_synth = Synth::default();
         // Use unity gain inside each backend; the post-mix master gain is the
         // single source of truth for application volume.
         main_synth.set_gain(1.0);
-        // Sample rate will be set after audio engine negotiation, but we need
-        // a reasonable default for the SoundFont synth.  The actual rate is
-        // overwritten below.
-        main_synth.set_sample_rate(44100.0);
+        main_synth.set_sample_rate(sample_rate as f32);
         main_synth.add_font(font, true);
 
         let mut synths_vec = vec![TrackSynth::SoundFont(main_synth)];
-        let mut gui_handles: Vec<Option<ClapPluginGuiHandle>> = vec![None]; // SoundFont track
+        let mut gui_handles: Vec<Option<ClapPluginGuiHandle>> = vec![None];
 
         // Track which synth index drum tracks should use.
         let drum_synth_index = if !drum_sf2_path.is_empty() {
@@ -94,7 +139,7 @@ impl Player {
                 Ok(drum_font) => {
                     let mut drum_synth = Synth::default();
                     drum_synth.set_gain(1.0);
-                    drum_synth.set_sample_rate(44100.0);
+                    drum_synth.set_sample_rate(sample_rate as f32);
                     drum_synth.add_font(drum_font, true);
                     println!("Loaded drum SoundFont: {}", drum_sf2_path);
                     synths_vec.push(TrackSynth::SoundFont(drum_synth));
@@ -113,22 +158,26 @@ impl Player {
             0
         };
 
-        // Try loading a CLAP plugin.
-        if let Ok((clap_wrapper, gui_handle)) = ClapPluginWrapper::new(clap_path, 44100) {
+        // Try loading a CLAP plugin at the negotiated device sample rate.
+        let mut clap_synth_index = None;
+        if let Ok((clap_wrapper, gui_handle)) =
+            ClapPluginWrapper::new(clap_path, sample_rate as u32)
+        {
             println!("Loaded CLAP plugin successfully from {}", clap_path);
             synths_vec.push(TrackSynth::ClapPlugin(clap_wrapper));
             gui_handles.push(Some(gui_handle));
+            clap_synth_index = Some(synths_vec.len() - 1);
         } else {
             println!("No CLAP plugin loaded from {}", clap_path);
         }
 
-        // Try loading an SFZ file.
+        // Try loading an SFZ file at the negotiated device sample rate.
         let mut sfz_synth_index = 0;
         if !sfz_path.is_empty() {
             match sfizz_rs::Sfizz::new() {
                 Ok(mut sfizz) => {
-                    sfizz.set_sample_rate(44100.0);
-                    sfizz.set_samples_per_block(512); // Will be updated by audio engine later
+                    sfizz.set_sample_rate(sample_rate as f32);
+                    sfizz.set_samples_per_block(512);
                     if sfizz.load_file(sfz_path) {
                         println!("Loaded SFZ successfully from {}", sfz_path);
                         synths_vec.push(TrackSynth::Sfz(sfizz));
@@ -142,48 +191,8 @@ impl Player {
             }
         }
 
-        let synths = Arc::new(Mutex::new(synths_vec));
-        let sequencer = Arc::new(Mutex::new(CustomSequencer::new()));
-
-        // Preview synth (separate instance for live note auditioning).
-        let preview_synth = {
-            let font2 = Self::load_soundfont(sf2_path)?;
-            let mut s = Synth::default();
-            s.set_gain(1.0);
-            s.set_sample_rate(44100.0);
-            s.add_font(font2, true);
-            Arc::new(Mutex::new(s))
-        };
-
-        // No sequence is playing yet. Starting paused makes the first Play
-        // follow the same data-sync-and-resume path as later playback, thereby
-        // preserving a playhead position chosen before the first run.
-        let paused = Arc::new(AtomicBool::new(true));
-        let global_gain = Arc::new(AtomicU32::new(global_gain.clamp(0.0, 2.0).to_bits()));
-        let silence_flushed = Arc::new(AtomicBool::new(false));
-        let (live_midi_tx, live_midi_rx) = unbounded();
-        let live_notes = Arc::new(Mutex::new(HashMap::new()));
-
-        let engine = AudioEngine::new(
-            sequencer.clone(),
-            synths.clone(),
-            preview_synth,
-            live_midi_rx,
-            live_notes.clone(),
-            paused.clone(),
-            global_gain.clone(),
-            silence_flushed.clone(),
-        )?;
-
-        let sample_rate = engine.sample_rate;
-
-        // Now that we know the real sample rate, update the SoundFont synths.
         if let Ok(mut s_vec) = synths.lock() {
-            for synth in s_vec.iter_mut() {
-                if let TrackSynth::SoundFont(s) = synth {
-                    s.set_sample_rate(sample_rate as f32);
-                }
-            }
+            *s_vec = synths_vec;
         }
 
         let mut loaded_synths = std::collections::HashMap::new();
@@ -206,6 +215,14 @@ impl Player {
                 drum_synth_index,
             );
         }
+        if let Some(clap_idx) = clap_synth_index {
+            loaded_synths.insert(
+                crate::midi::SynthSource::ClapPlugin {
+                    path: clap_path.to_string(),
+                },
+                clap_idx,
+            );
+        }
         if sfz_synth_index != 0 {
             loaded_synths.insert(
                 crate::midi::SynthSource::Sfz {
@@ -214,22 +231,30 @@ impl Player {
                 sfz_synth_index,
             );
         }
-        // Assuming clap plugin is at index 2 if loaded, but we can't easily know its index without checking gui_handles. We can add it dynamically later.
 
         Ok(Self {
             sequencer,
             synths,
             _engine: engine,
             paused,
+            recording,
+            metronome_enabled,
             global_gain,
             silence_flushed,
             current_midi: Arc::new(Mutex::new(None)),
             live_midi_tx,
+            recorded_midi_rx: Some(recorded_midi_rx),
             live_notes,
             clap_gui_handles: gui_handles,
-            sample_rate: 44100.0,
+            sample_rate,
+            export_sample_rate: 48_000,
             loaded_synths,
         })
+    }
+
+    /// Configure the preferred sample rate (Hz) used by [`render_offline`](Self::render_offline).
+    pub fn set_export_sample_rate(&mut self, sample_rate: u32) {
+        self.export_sample_rate = sample_rate.clamp(8_000, 96_000);
     }
 
     pub fn add_or_get_synth(&mut self, source: &crate::midi::SynthSource) -> anyhow::Result<usize> {
@@ -426,8 +451,40 @@ impl Player {
     /// sequence" doesn't mean "stopped".
     pub fn is_playing(&self) -> bool {
         let seq = self.sequencer.lock().unwrap();
-        let has_content = !seq.events.is_empty() || seq.loop_end_time > 0.0;
+        let has_content = !seq.events.is_empty()
+            || seq.loop_end_time > 0.0
+            || seq.linear_mode
+            || self.is_metronome_enabled();
         has_content && !self.is_paused()
+    }
+
+    /// Enable or disable MIDI recording mode (disables loop wrap while active).
+    pub fn set_recording(&self, active: bool) {
+        if let Ok(mut seq) = self.sequencer.lock() {
+            seq.linear_mode = active;
+        }
+        self.recording.store(active, Ordering::SeqCst);
+    }
+
+    /// Returns `true` if MIDI recording is currently active.
+    #[allow(dead_code)]
+    pub fn is_recording(&self) -> bool {
+        self.recording.load(Ordering::SeqCst)
+    }
+
+    /// Enable or disable the metronome click track.
+    pub fn set_metronome_enabled(&self, enabled: bool) {
+        self.metronome_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns `true` if the metronome click track is enabled.
+    pub fn is_metronome_enabled(&self) -> bool {
+        self.metronome_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Take the receiver for audio-timestamped recorded MIDI events.
+    pub fn take_recorded_midi_receiver(&mut self) -> Option<Receiver<RecordedMidiEvent>> {
+        self.recorded_midi_rx.take()
     }
 
     /// Returns a list of human-readable names for each synth track.
@@ -543,44 +600,73 @@ impl Player {
         }
     }
 
-    /// Render the given MIDI data offline (faster than real-time) to stereo audio buffers.
+    /// Render the given MIDI data offline at the configured `export_sample_rate`.
     /// Returns `(left_samples, right_samples, sample_rate)`.
     pub fn render_offline(
         &mut self,
         data: &crate::midi::MidiData,
     ) -> anyhow::Result<(Vec<f32>, Vec<f32>, u32)> {
+        let rate = self.export_sample_rate;
+        self.render_offline_at_rate(data, rate)
+    }
+
+    /// Render the given MIDI data offline (faster than real-time) at `target_sample_rate`
+    /// with maximum interpolation precision, restoring real-time synth settings afterward.
+    pub fn render_offline_at_rate(
+        &mut self,
+        data: &crate::midi::MidiData,
+        target_sample_rate: u32,
+    ) -> anyhow::Result<(Vec<f32>, Vec<f32>, u32)> {
         self.pause();
 
         let mut midi = data.clone();
         for track in &mut midi.tracks {
-            let idx = self.add_or_get_synth(&track.synth_source)?;
-            track.synth_index = idx;
+            let has_explicit_source = match &track.synth_source {
+                crate::midi::SynthSource::SoundFont { path, .. }
+                | crate::midi::SynthSource::ClapPlugin { path }
+                | crate::midi::SynthSource::Sfz { path } => !path.is_empty(),
+            };
+            if has_explicit_source {
+                let idx = self.add_or_get_synth(&track.synth_source)?;
+                track.synth_index = idx;
+            }
         }
+
+        let render_rate = target_sample_rate.clamp(8_000, 96_000) as f64;
+        let live_rate = self.sample_rate;
+        let bpm = midi.get_bpm();
 
         let mut seq = self.sequencer.lock().unwrap();
         let mut synths = self.synths.lock().unwrap();
         let live_notes = self.live_notes.lock().unwrap();
 
+        let prev_playhead = seq.playhead_time;
+        let prev_linear = seq.linear_mode;
+
         seq.silence_sequence_notes(&mut synths, &live_notes);
-        for synth in synths.iter_mut() {
-            synth.all_notes_off();
+        for (idx, synth) in synths.iter_mut().enumerate() {
+            synth.reset_for_offline_render();
+            let gui_handle = self.clap_gui_handles.get_mut(idx).and_then(|h| h.as_mut());
+            synth.configure_render_quality(gui_handle, render_rate, true);
+            synth.set_tempo(bpm);
         }
 
-        let sample_rate = self.sample_rate;
         let mut offline_seq = crate::sequencer::CustomSequencer::new();
         offline_seq.load(&midi);
         let song_duration = offline_seq.loop_end_time;
         // Disable loop so offline render progresses linearly to completion
-        offline_seq.loop_end_time = 0.0;
+        offline_seq.linear_mode = true;
 
         let tail_seconds = 1.5;
         let total_seconds = song_duration + tail_seconds;
-        let total_frames = (total_seconds * sample_rate).ceil() as usize;
+        let total_frames = (total_seconds * render_rate).ceil() as usize;
 
         let mut full_left = Vec::with_capacity(total_frames);
         let mut full_right = Vec::with_capacity(total_frames);
 
-        let chunk_size = 2048;
+        // Keep chunk_size <= 512 so SFZ (`samples_per_block = 512`) and CLAP
+        // (`max_likely_buffer_size = 1024`) stay within negotiated limits.
+        let chunk_size = 512;
         let mut buf_l = vec![0.0f32; chunk_size];
         let mut buf_r = vec![0.0f32; chunk_size];
         let empty_live_notes = std::collections::HashMap::new();
@@ -593,7 +679,13 @@ impl Player {
             chunk_l.fill(0.0);
             chunk_r.fill(0.0);
 
-            offline_seq.render_block(&mut synths, &empty_live_notes, chunk_l, chunk_r, sample_rate);
+            offline_seq.render_block(
+                &mut synths,
+                &empty_live_notes,
+                chunk_l,
+                chunk_r,
+                render_rate,
+            );
 
             full_left.extend_from_slice(chunk_l);
             full_right.extend_from_slice(chunk_r);
@@ -618,14 +710,20 @@ impl Player {
             }
         }
 
-        for synth in synths.iter_mut() {
-            synth.all_notes_off();
+        // Restore live sample rate / real-time DSP settings and clear any tail
+        // left over from the end of offline rendering.
+        for (idx, synth) in synths.iter_mut().enumerate() {
+            let gui_handle = self.clap_gui_handles.get_mut(idx).and_then(|h| h.as_mut());
+            synth.configure_render_quality(gui_handle, live_rate, false);
+            synth.reset_for_offline_render();
         }
         if let Some(current) = self.current_midi.lock().unwrap().as_ref() {
             seq.load(current);
+            seq.linear_mode = prev_linear;
+            seq.playhead_time = prev_playhead;
         }
 
-        Ok((full_left, full_right, sample_rate as u32))
+        Ok((full_left, full_right, render_rate as u32))
     }
 
     // ------------------------------------------------------------------

@@ -127,8 +127,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_curve_is_linear() {
+    fn linear_curve_is_identity() {
         let curve = VelocityCurve::default();
+        curve.set_points(&linear_velocity_points());
         for velocity in 0..=127 {
             assert_eq!(curve.map(velocity), velocity);
         }

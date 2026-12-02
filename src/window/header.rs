@@ -1,7 +1,10 @@
 //! Header bar: file, MIDI, tracks, edit modes, BPM, gain, and playback.
 
 use gtk::prelude::*;
-use gtk::{ApplicationWindow, Box, Button, DropDown, HeaderBar, StringList, ToggleButton, MenuButton, Popover};
+use gtk::{
+    ApplicationWindow, Box, Button, DropDown, HeaderBar, MenuButton, Popover, StringList,
+    ToggleButton,
+};
 use gtk4 as gtk;
 
 use crate::config::AppConfig;
@@ -13,8 +16,11 @@ pub struct HeaderWidgets {
     pub export_wav_btn: Button,
     pub export_mp3_btn: Button,
     pub play_btn: Button,
+    pub record_btn: ToggleButton,
     pub pause_btn: Button,
     pub rewind_btn: Button,
+    pub metronome_btn: ToggleButton,
+    pub quantize_rec_btn: ToggleButton,
     pub track_list: StringList,
     pub track_dropdown: DropDown,
     pub midi_input_list: StringList,
@@ -38,8 +44,19 @@ pub fn build_header(window: &ApplicationWindow, config: &AppConfig) -> HeaderWid
     let export_wav_btn = Button::with_label("Export WAV");
     let export_mp3_btn = Button::with_label("Export MP3");
     let play_btn = Button::with_label("Play");
+    let record_btn = ToggleButton::with_label("● Rec");
+    record_btn.add_css_class("record-btn");
+    record_btn.set_tooltip_text(Some(
+        "Record physical MIDI input (R in Normal mode).\n\
+         Overdubs onto the armed (R) or currently selected track.",
+    ));
     let pause_btn = Button::with_label("Pause");
     let rewind_btn = Button::with_label("Start Over");
+    let metronome_btn = ToggleButton::with_label("⏱ Click");
+    metronome_btn.add_css_class("metronome-btn");
+    metronome_btn.set_tooltip_text(Some("Toggle metronome click during playback and recording"));
+    let quantize_rec_btn = ToggleButton::with_label("⊞ Quantize");
+    quantize_rec_btn.set_tooltip_text(Some("Auto-quantize recorded MIDI notes to grid"));
 
     let track_list = StringList::new(&[]);
     let track_dropdown = DropDown::new(Some(track_list.clone()), gtk::Expression::NONE);
@@ -100,25 +117,28 @@ pub fn build_header(window: &ApplicationWindow, config: &AppConfig) -> HeaderWid
     transport_box.append(&rewind_btn);
     transport_box.append(&pause_btn);
     transport_box.append(&play_btn);
-    
+    transport_box.append(&record_btn);
+
     // Add a separator space
     let separator = gtk::Label::new(Some("   "));
     transport_box.append(&separator);
     transport_box.append(&bpm_box);
-    
+    transport_box.append(&metronome_btn);
+    transport_box.append(&quantize_rec_btn);
+
     header_bar.set_title_widget(Some(&transport_box));
 
     // --- RIGHT SIDE (Hamburger Menu) ---
     let menu_button = MenuButton::new();
     menu_button.set_icon_name("open-menu-symbolic");
-    
+
     let popover = Popover::new();
     let popover_vbox = Box::new(gtk::Orientation::Vertical, 8);
     popover_vbox.set_margin_start(12);
     popover_vbox.set_margin_end(12);
     popover_vbox.set_margin_top(12);
     popover_vbox.set_margin_bottom(12);
-    
+
     // File section
     popover_vbox.append(&gtk::Label::new(Some("File")));
     popover_vbox.append(&open_btn);
@@ -126,9 +146,9 @@ pub fn build_header(window: &ApplicationWindow, config: &AppConfig) -> HeaderWid
     popover_vbox.append(&save_btn);
     popover_vbox.append(&export_wav_btn);
     popover_vbox.append(&export_mp3_btn);
-    
+
     popover_vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    
+
     // MIDI section
     popover_vbox.append(&gtk::Label::new(Some("MIDI Settings")));
     let midi_box = Box::new(gtk::Orientation::Horizontal, 4);
@@ -136,16 +156,16 @@ pub fn build_header(window: &ApplicationWindow, config: &AppConfig) -> HeaderWid
     midi_box.append(&midi_refresh_btn);
     popover_vbox.append(&midi_box);
     popover_vbox.append(&velocity_panel_btn);
-    
+
     popover_vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    
+
     // Global section
     popover_vbox.append(&gtk::Label::new(Some("Global Settings")));
     popover_vbox.append(&gain_box);
-    
+
     popover.set_child(Some(&popover_vbox));
     menu_button.set_popover(Some(&popover));
-    
+
     header_bar.pack_end(&menu_button);
 
     HeaderWidgets {
@@ -155,8 +175,11 @@ pub fn build_header(window: &ApplicationWindow, config: &AppConfig) -> HeaderWid
         export_wav_btn,
         export_mp3_btn,
         play_btn,
+        record_btn,
         pause_btn,
         rewind_btn,
+        metronome_btn,
+        quantize_rec_btn,
         track_list,
         track_dropdown,
         midi_input_list,

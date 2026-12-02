@@ -939,7 +939,11 @@ fn handle_scroll<W: RollView>(
     glib::Propagation::Stop
 }
 
-fn handle_key_press<W: RollView>(widget: &W, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
+fn handle_key_press<W: RollView>(
+    widget: &W,
+    keyval: gdk::Key,
+    state: gdk::ModifierType,
+) -> glib::Propagation {
     let s = widget.state();
     let channel = W::Layout::note_channel();
 
@@ -964,7 +968,8 @@ fn handle_key_press<W: RollView>(widget: &W, keyval: gdk::Key, state: gdk::Modif
                             }
                         }
                         if !notes.is_empty() {
-                            let min_start_tick = notes.iter().map(|n| n.start_tick).min().unwrap_or(0);
+                            let min_start_tick =
+                                notes.iter().map(|n| n.start_tick).min().unwrap_or(0);
                             let anchor_pitch = notes
                                 .iter()
                                 .filter(|n| n.start_tick == min_start_tick)

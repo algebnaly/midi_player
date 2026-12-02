@@ -72,6 +72,11 @@ pub trait RollView: Clone + 'static {
         self.redraw();
     }
 
+    fn set_recording_status(&self, status: Option<String>) {
+        self.state().set_recording_status(status);
+        self.redraw();
+    }
+
     fn connect_status<F: Fn(&str) + 'static>(&self, f: F) {
         self.state().connect_status(f);
     }

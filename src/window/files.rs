@@ -5,12 +5,16 @@ use gtk4 as gtk;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::audio_export::{
+    WavBitDepth, export_mp3, export_wav_with_depth, normalize_mp3_sample_rate,
+};
 use crate::midi::{MidiData, TrackMode};
 use crate::player::Player;
 use crate::project::{PROJECT_EXTENSION, ProjectFile};
 
 use super::helpers::TrackUi;
 
+#[allow(clippy::too_many_arguments)]
 pub fn wire_file_actions(
     window: &gtk::ApplicationWindow,
     open_btn: &gtk::Button,
@@ -18,19 +22,26 @@ pub fn wire_file_actions(
     save_project_btn: &gtk::Button,
     export_wav_btn: &gtk::Button,
     export_mp3_btn: &gtk::Button,
+    record_btn: &gtk::ToggleButton,
     tracks: &TrackUi,
     bpm_spin: &gtk::SpinButton,
     current_midi_path: Rc<RefCell<Option<String>>>,
     player: Rc<RefCell<Option<Player>>>,
     def_sf2: String,
     def_drum_sf2: String,
+    export_sample_rate: u32,
+    export_wav_bits: u16,
 ) {
     let window_clone = window.clone();
     let current_midi_clone = current_midi_path;
     let tracks_open = tracks.clone();
     let bpm_spin_open = bpm_spin.clone();
     let player_open = player.clone();
+    let rec_btn_open = record_btn.clone();
     open_btn.connect_clicked(move |_| {
+        if rec_btn_open.is_active() {
+            rec_btn_open.set_active(false);
+        }
         let dialog = gtk::FileDialog::new();
         let window = window_clone.clone();
         let midi_path = current_midi_clone.clone();
@@ -61,7 +72,9 @@ pub fn wire_file_actions(
                                 let is_drum = matches!(&track.mode, TrackMode::Drum(_));
                                 if !is_project {
                                     let initial_preset = match &track.synth_source {
-                                        crate::midi::SynthSource::SoundFont { preset, .. } => *preset,
+                                        crate::midi::SynthSource::SoundFont { preset, .. } => {
+                                            *preset
+                                        }
                                         _ => 0,
                                     };
                                     track.synth_source = if is_drum && !def_drum_sf2.is_empty() {
@@ -141,10 +154,15 @@ pub fn wire_file_actions(
         });
     });
 
+    let wav_bit_depth = WavBitDepth::from_bits(export_wav_bits);
     let tracks_export_wav = tracks.clone();
     let window_export_wav = window.clone();
     let player_export_wav = player.clone();
+    let rec_btn_wav = record_btn.clone();
     export_wav_btn.connect_clicked(move |_| {
+        if rec_btn_wav.is_active() {
+            rec_btn_wav.set_active(false);
+        }
         let Some(midi) = tracks_export_wav.roll.get_data_clone() else {
             return;
         };
@@ -162,13 +180,28 @@ pub fn wire_file_actions(
                 }
                 let mut p = p_cell.borrow_mut();
                 if let Some(player) = p.as_mut() {
-                    println!("Rendering WAV audio offline...");
-                    match player.render_offline(&midi) {
+                    println!(
+                        "Rendering WAV audio offline ({} Hz, {})...",
+                        export_sample_rate,
+                        wav_bit_depth.label()
+                    );
+                    match player.render_offline_at_rate(&midi, export_sample_rate) {
                         Ok((left, right, sample_rate)) => {
-                            if let Err(e) = crate::audio_export::export_wav(&path, &left, &right, sample_rate) {
+                            if let Err(e) = export_wav_with_depth(
+                                &path,
+                                &left,
+                                &right,
+                                sample_rate,
+                                wav_bit_depth,
+                            ) {
                                 eprintln!("Failed to export WAV: {}", e);
                             } else {
-                                println!("✅ Successfully exported WAV: {}", path.display());
+                                println!(
+                                    "✅ Successfully exported WAV ({} Hz, {}): {}",
+                                    sample_rate,
+                                    wav_bit_depth.label(),
+                                    path.display()
+                                );
                             }
                         }
                         Err(e) => eprintln!("Failed to render audio: {}", e),
@@ -178,10 +211,15 @@ pub fn wire_file_actions(
         });
     });
 
+    let mp3_sample_rate = normalize_mp3_sample_rate(export_sample_rate);
     let tracks_export_mp3 = tracks.clone();
     let window_export_mp3 = window.clone();
     let player_export_mp3 = player.clone();
+    let rec_btn_mp3 = record_btn.clone();
     export_mp3_btn.connect_clicked(move |_| {
+        if rec_btn_mp3.is_active() {
+            rec_btn_mp3.set_active(false);
+        }
         let Some(midi) = tracks_export_mp3.roll.get_data_clone() else {
             return;
         };
@@ -199,13 +237,20 @@ pub fn wire_file_actions(
                 }
                 let mut p = p_cell.borrow_mut();
                 if let Some(player) = p.as_mut() {
-                    println!("Rendering MP3 audio offline...");
-                    match player.render_offline(&midi) {
+                    println!(
+                        "Rendering MP3 audio offline ({} Hz, 320 kbps)...",
+                        mp3_sample_rate
+                    );
+                    match player.render_offline_at_rate(&midi, mp3_sample_rate) {
                         Ok((left, right, sample_rate)) => {
-                            if let Err(e) = crate::audio_export::export_mp3(&path, &left, &right, sample_rate) {
+                            if let Err(e) = export_mp3(&path, &left, &right, sample_rate) {
                                 eprintln!("Failed to export MP3: {}", e);
                             } else {
-                                println!("✅ Successfully exported MP3: {}", path.display());
+                                println!(
+                                    "✅ Successfully exported MP3 ({} Hz, 320 kbps): {}",
+                                    sample_rate,
+                                    path.display()
+                                );
                             }
                         }
                         Err(e) => eprintln!("Failed to render audio: {}", e),

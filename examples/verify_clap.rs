@@ -21,7 +21,10 @@ fn main() {
             let mut right = vec![0.0f32; 1024];
             wrapper.render_block(&mut left[..], &mut right[..]);
 
-            let max_amp = left.iter().chain(right.iter()).fold(0.0f32, |a, &b| a.max(b.abs()));
+            let max_amp = left
+                .iter()
+                .chain(right.iter())
+                .fold(0.0f32, |a, &b| a.max(b.abs()));
             println!("  Peak audio amplitude generated: {:.4}", max_amp);
             if max_amp > 0.0001 {
                 println!("✓ Audio generated successfully by Surge XT!");

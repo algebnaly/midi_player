@@ -334,6 +334,40 @@ impl RollStack {
         }
     }
 
+    pub fn set_recording_status(&self, status: Option<String>) {
+        for w in self.widgets.borrow().iter() {
+            let s = status.clone();
+            match w {
+                RollWidget::Melodic(mw) => mw.set_recording_status(s),
+                RollWidget::Drum(dw) => dw.set_recording_status(s),
+            }
+        }
+    }
+
+    /// Lightweight note/CC data sync across roll views when track topology
+    /// has not changed (preserves selection and active playback pitches).
+    pub fn sync_midi_data(&self, midi: MidiData) {
+        let same_topology = {
+            let widgets = self.widgets.borrow();
+            widgets.len() == midi.tracks.len()
+                && widgets.iter().enumerate().all(|(i, w)| {
+                    let is_drum = matches!(&midi.tracks[i].mode, crate::midi::TrackMode::Drum(_));
+                    let w_is_drum = matches!(w, RollWidget::Drum(_));
+                    is_drum == w_is_drum
+                })
+        };
+        if !same_topology {
+            self.set_data(midi);
+            return;
+        }
+        for w in self.widgets.borrow().iter() {
+            match w {
+                RollWidget::Melodic(mw) => mw.update_data(midi.clone()),
+                RollWidget::Drum(dw) => dw.update_data(midi.clone()),
+            }
+        }
+    }
+
     pub fn get_edit_mode(&self) -> EditMode {
         let widgets = self.widgets.borrow();
         if let Some(w) = widgets.get(self.active_idx.get()) {

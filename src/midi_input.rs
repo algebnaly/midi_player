@@ -12,7 +12,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use midir::{Ignore, MidiInput, MidiInputConnection};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI8, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 /// A sounding note routed to a concrete synth instance.
@@ -84,9 +84,17 @@ impl LiveMidiEvent {
     }
 }
 
+/// Timestamped MIDI event emitted by the audio engine while recording is active.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecordedMidiEvent {
+    pub time_seconds: f64,
+    pub event: LiveMidiEvent,
+}
+
 /// Visual note-state update consumed on the GTK main thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MidiUiEvent {
+    pub track_id: TrackId,
     pub channel: u8,
     pub pitch: u8,
     pub velocity: u8,
@@ -96,8 +104,11 @@ pub struct MidiUiEvent {
     pub occurred_at: Instant,
 }
 
-/// Notes held by the connected device and the synth chosen at Note-On time.
-type HeldNotes = HashMap<(u8, u8), (TrackId, usize)>;
+/// Notes held by the connected device and the route chosen at Note-On time:
+/// `(raw_channel, raw_pitch) -> (track_id, synth_index, routed_channel, routed_pitch)`.
+type HeldNotes = HashMap<(u8, u8), (TrackId, usize, u8, u8)>;
+
+const NO_CHANNEL_OVERRIDE: u8 = u8::MAX;
 
 /// Stable identity and user-facing name of an available MIDI input port.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +121,8 @@ pub struct MidiInputManager {
     connection: Option<MidiInputConnection<HeldNotes>>,
     target_track: Arc<AtomicU64>,
     target_synth: Arc<AtomicUsize>,
+    target_channel_override: Arc<AtomicU8>,
+    target_transpose: Arc<AtomicI8>,
     audio_tx: Sender<LiveMidiEvent>,
     ui_tx: Sender<MidiUiEvent>,
     velocity_curve: VelocityCurve,
@@ -126,6 +139,8 @@ impl MidiInputManager {
                 connection: None,
                 target_track: Arc::new(AtomicU64::new(0)),
                 target_synth: Arc::new(AtomicUsize::new(0)),
+                target_channel_override: Arc::new(AtomicU8::new(NO_CHANNEL_OVERRIDE)),
+                target_transpose: Arc::new(AtomicI8::new(0)),
                 audio_tx,
                 ui_tx,
                 velocity_curve,
@@ -153,9 +168,25 @@ impl MidiInputManager {
             .collect()
     }
 
+    #[allow(dead_code)]
     pub fn set_target_track(&self, track_id: TrackId, synth_index: usize) {
+        self.set_target_route(track_id, synth_index, None, 0);
+    }
+
+    pub fn set_target_route(
+        &self,
+        track_id: TrackId,
+        synth_index: usize,
+        channel_override: Option<u8>,
+        transpose: i8,
+    ) {
         self.target_track.store(track_id.0, Ordering::Relaxed);
         self.target_synth.store(synth_index, Ordering::Relaxed);
+        self.target_channel_override.store(
+            channel_override.map_or(NO_CHANNEL_OVERRIDE, |ch| ch & 0x0f),
+            Ordering::Relaxed,
+        );
+        self.target_transpose.store(transpose, Ordering::Relaxed);
     }
 
     /// Connect to the current port with `port_id`, returning its display name.
@@ -177,6 +208,8 @@ impl MidiInputManager {
 
         let target_track = self.target_track.clone();
         let target_synth = self.target_synth.clone();
+        let target_channel_override = self.target_channel_override.clone();
+        let target_transpose = self.target_transpose.clone();
         let audio_tx = self.audio_tx.clone();
         let ui_tx = self.ui_tx.clone();
         let velocity_curve = self.velocity_curve.clone();
@@ -187,10 +220,16 @@ impl MidiInputManager {
                 move |_timestamp, bytes, held_notes| {
                     let current_track = TrackId(target_track.load(Ordering::Relaxed));
                     let current_target = target_synth.load(Ordering::Relaxed);
-                    handle_message(
+                    let raw_override = target_channel_override.load(Ordering::Relaxed);
+                    let channel_override =
+                        (raw_override != NO_CHANNEL_OVERRIDE).then_some(raw_override);
+                    let transpose = target_transpose.load(Ordering::Relaxed);
+                    handle_message_routed(
                         bytes,
                         current_track,
                         current_target,
+                        channel_override,
+                        transpose,
                         held_notes,
                         &audio_tx,
                         &ui_tx,
@@ -211,7 +250,7 @@ impl MidiInputManager {
             return;
         };
         let (_input, held_notes) = connection.close();
-        for ((channel, pitch), (track_id, synth_index)) in held_notes {
+        for (_raw_key, (track_id, synth_index, channel, pitch)) in held_notes {
             send_event(
                 LiveMidiEvent::NoteOff {
                     track_id,
@@ -232,6 +271,7 @@ impl Drop for MidiInputManager {
     }
 }
 
+#[cfg(test)]
 fn handle_message(
     bytes: &[u8],
     target_track: TrackId,
@@ -241,11 +281,52 @@ fn handle_message(
     ui_tx: &Sender<MidiUiEvent>,
     velocity_curve: &VelocityCurve,
 ) {
+    handle_message_routed(
+        bytes,
+        target_track,
+        target_synth,
+        None,
+        0,
+        held_notes,
+        audio_tx,
+        ui_tx,
+        velocity_curve,
+    );
+}
+
+fn handle_message_routed(
+    bytes: &[u8],
+    target_track: TrackId,
+    target_synth: usize,
+    channel_override: Option<u8>,
+    transpose: i8,
+    held_notes: &mut HeldNotes,
+    audio_tx: &Sender<LiveMidiEvent>,
+    ui_tx: &Sender<MidiUiEvent>,
+    velocity_curve: &VelocityCurve,
+) {
     let Some(mut message) = parse_note_message(bytes, target_track, target_synth) else {
         return;
     };
-    if let LiveMidiEvent::NoteOn { velocity, .. } = &mut message {
+    let raw_channel = bytes[0] & 0x0f;
+    let raw_pitch = bytes[1] & 0x7f;
+
+    if let LiveMidiEvent::NoteOn {
+        channel,
+        pitch,
+        velocity,
+        ..
+    } = &mut message
+    {
+        if let Some(ch) = channel_override {
+            *channel = ch & 0x0f;
+        }
+        *pitch = (i16::from(*pitch) + i16::from(transpose)).clamp(0, 127) as u8;
         *velocity = velocity_curve.map(*velocity).max(1);
+    } else if let LiveMidiEvent::ControlChange { channel, .. } = &mut message
+        && let Some(ch) = channel_override
+    {
+        *channel = ch & 0x0f;
     }
 
     match message {
@@ -258,15 +339,18 @@ fn handle_message(
         } => {
             // A repeated Note-On without a matching Note-Off must release the
             // old route first, especially if the user changed the target track.
-            if let Some((previous_track, previous_synth)) =
-                held_notes.insert((channel, pitch), (track_id, synth_index))
+            if let Some((previous_track, previous_synth, previous_channel, previous_pitch)) =
+                held_notes.insert(
+                    (raw_channel, raw_pitch),
+                    (track_id, synth_index, channel, pitch),
+                )
             {
                 send_event(
                     LiveMidiEvent::NoteOff {
                         track_id: previous_track,
                         synth_index: previous_synth,
-                        channel,
-                        pitch,
+                        channel: previous_channel,
+                        pitch: previous_pitch,
                     },
                     audio_tx,
                     ui_tx,
@@ -274,12 +358,14 @@ fn handle_message(
             }
             send_event(message, audio_tx, ui_tx);
         }
-        LiveMidiEvent::NoteOff { channel, pitch, .. } => {
-            // Route Note-Off to the synth that received Note-On, even if the
-            // selected track changed while the key was held.
-            let (track_id, synth_index) = held_notes
-                .remove(&(channel, pitch))
-                .unwrap_or((target_track, target_synth));
+        LiveMidiEvent::NoteOff { .. } => {
+            // Route Note-Off to the synth/channel/pitch that received Note-On,
+            // even if the selected track or transpose changed while held.
+            let fallback_channel = channel_override.map_or(raw_channel, |ch| ch & 0x0f);
+            let fallback_pitch = (i16::from(raw_pitch) + i16::from(transpose)).clamp(0, 127) as u8;
+            let (track_id, synth_index, channel, pitch) = held_notes
+                .remove(&(raw_channel, raw_pitch))
+                .unwrap_or((target_track, target_synth, fallback_channel, fallback_pitch));
             send_event(
                 LiveMidiEvent::NoteOff {
                     track_id,
@@ -298,23 +384,31 @@ fn handle_message(
 }
 
 fn send_event(event: LiveMidiEvent, audio_tx: &Sender<LiveMidiEvent>, ui_tx: &Sender<MidiUiEvent>) {
-    let (channel, pitch, velocity, active, is_control_change, controller) = match event {
+    let (track_id, channel, pitch, velocity, active, is_control_change, controller) = match event {
         LiveMidiEvent::NoteOn {
+            track_id,
             channel,
             pitch,
             velocity,
             ..
-        } => (channel, pitch, velocity, true, false, 0),
-        LiveMidiEvent::NoteOff { channel, pitch, .. } => (channel, pitch, 0, false, false, 0),
+        } => (track_id, channel, pitch, velocity, true, false, 0),
+        LiveMidiEvent::NoteOff {
+            track_id,
+            channel,
+            pitch,
+            ..
+        } => (track_id, channel, pitch, 0, false, false, 0),
         LiveMidiEvent::ControlChange {
+            track_id,
             channel,
             controller,
             value,
             ..
-        } => (channel, 0, value, value >= 64, true, controller),
+        } => (track_id, channel, 0, value, value >= 64, true, controller),
     };
     let _ = audio_tx.send(event);
     let _ = ui_tx.send(MidiUiEvent {
+        track_id,
         channel,
         pitch,
         velocity,
@@ -418,6 +512,7 @@ mod tests {
         let (ui_tx, ui_rx) = unbounded();
         let mut held = HeldNotes::new();
         let curve = VelocityCurve::default();
+        curve.set_points(&crate::velocity_curve::linear_velocity_points());
 
         handle_message(
             &[0x91, 67, 88],
@@ -493,5 +588,58 @@ mod tests {
             LiveMidiEvent::NoteOn { velocity: 127, .. }
         ));
         assert_eq!(ui_rx.recv().unwrap().velocity, 127);
+    }
+
+    #[test]
+    fn channel_override_and_transpose_persist_until_note_off() {
+        let (audio_tx, audio_rx) = unbounded();
+        let (ui_tx, _ui_rx) = unbounded();
+        let mut held = HeldNotes::new();
+        let curve = VelocityCurve::default();
+        curve.set_points(&crate::velocity_curve::linear_velocity_points());
+
+        // Physical keyboard sends channel 0, pitch 36, routed to drum channel 9 with +2 transpose
+        handle_message_routed(
+            &[0x90, 36, 100],
+            TrackId(4),
+            1,
+            Some(9),
+            2,
+            &mut held,
+            &audio_tx,
+            &ui_tx,
+            &curve,
+        );
+        // Target changes to melodic track before Note-Off arrives
+        handle_message_routed(
+            &[0x80, 36, 0],
+            TrackId(1),
+            0,
+            None,
+            0,
+            &mut held,
+            &audio_tx,
+            &ui_tx,
+            &curve,
+        );
+
+        assert_eq!(
+            audio_rx.try_iter().collect::<Vec<_>>(),
+            vec![
+                LiveMidiEvent::NoteOn {
+                    track_id: TrackId(4),
+                    synth_index: 1,
+                    channel: 9,
+                    pitch: 38,
+                    velocity: 100,
+                },
+                LiveMidiEvent::NoteOff {
+                    track_id: TrackId(4),
+                    synth_index: 1,
+                    channel: 9,
+                    pitch: 38,
+                },
+            ]
+        );
     }
 }

@@ -26,12 +26,13 @@ use crate::config::AppConfig;
 use crate::midi::MidiData;
 use crate::midi_input::MidiInputManager;
 use crate::player::Player;
+use crate::recorder::MidiRecorder;
 use crate::roll_stack::RollStack;
 use crate::velocity_curve::VelocityCurve;
 
 use files::{load_initial_project, wire_file_actions};
 use header::build_header;
-use helpers::{TrackUi, midi_input_target};
+use helpers::{TrackUi, apply_midi_input_route};
 use midi_devices::wire_midi_input;
 use modes::wire_edit_mode_buttons;
 use playback::wire_playback;
@@ -97,7 +98,10 @@ pub fn build_ui(app: &gtk::Application, initial_file: Option<String>) {
             &config.sfz_path,
             initial_gain as f32,
         ) {
-            Ok(p) => Some(p),
+            Ok(mut p) => {
+                p.set_export_sample_rate(config.export_sample_rate);
+                Some(p)
+            }
             Err(e) => {
                 eprintln!(
                     "Failed to initialize player: {}. Audio playback disabled.",
@@ -115,6 +119,12 @@ pub fn build_ui(app: &gtk::Application, initial_file: Option<String>) {
         }
     });
 
+    let recorded_rx = player
+        .borrow_mut()
+        .as_mut()
+        .and_then(|p| p.take_recorded_midi_receiver());
+    let recorder = Rc::new(RefCell::new(MidiRecorder::new()));
+
     let (midi_manager, midi_ui_rx) = if let Some(p) = &*player.borrow() {
         let (manager, ui_rx) = MidiInputManager::new(p.live_midi_sender(), velocity_curve.clone());
         (Some(manager), Some(ui_rx))
@@ -129,6 +139,7 @@ pub fn build_ui(app: &gtk::Application, initial_file: Option<String>) {
         &header.midi_refresh_btn,
         midi_manager.clone(),
         midi_ui_rx,
+        recorder.clone(),
         &piano_roll,
         &status_bar,
     );
@@ -177,31 +188,39 @@ pub fn build_ui(app: &gtk::Application, initial_file: Option<String>) {
         &header.save_project_btn,
         &header.export_wav_btn,
         &header.export_mp3_btn,
+        &header.record_btn,
         &tracks,
         &header.bpm_spin,
         current_midi_path.clone(),
         player.clone(),
         config.soundfont_path.clone(),
         config.drum_soundfont_path.clone(),
+        config.export_sample_rate,
+        config.export_wav_bits,
     );
 
     if let Some(midi) = piano_roll.get_data_clone()
-        && let Some((track_id, synth_index)) =
-            midi_input_target(&midi, piano_roll.active_track_index())
         && let Some(manager) = midi_manager.borrow().as_ref()
     {
-        manager.set_target_track(track_id, synth_index);
+        apply_midi_input_route(manager, &midi, piano_roll.active_track_index());
     }
 
     wire_playback(
         &window,
         &header.play_btn,
+        &header.record_btn,
         &header.pause_btn,
         &header.rewind_btn,
+        &header.metronome_btn,
+        &header.quantize_rec_btn,
         &track_panel.plugin_gui_btn,
         &header.bpm_spin,
+        &tracks,
         &piano_roll,
+        &status_bar,
         player.clone(),
+        recorder,
+        recorded_rx,
         is_playing,
         midi_manager,
         &header.track_dropdown,
